@@ -1,6 +1,11 @@
 # Changelog
 
-## 2026-11-25 - Tier 2 chunk 9: chunk-store encryption (AES-256-GCM + Argon2id)
+## 2026-11-25 - Tier 2 chunk 10: incremental chains + retention
+- `image create --kind full|incremental|differential --parent`: parent links recorded,
+  storage dedupes by hash, images stay self-contained (verify/export need no chain walk).
+- `image forget --keep-last N`: keeps newest N descriptors, GCs unreferenced chunks,
+  never deletes the last descriptor. Live round-trip proven (chain, forget, re-verify).
+- 92 tests green.
 - Per-store salt, nonce-per-chunk, BLAKE3 still verifies plaintext after decrypt.
 - `--password-env` on all image CLI/MCP paths + GUI password field; wrong-password
   and tamper cases covered by tests. 88 tests green.

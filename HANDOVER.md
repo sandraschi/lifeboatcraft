@@ -1,5 +1,11 @@
 # HANDOVER - lifeboatcraft
 
+- Status: Tier 2 chunk 10 done (2026-11-25). Tree green, 92 tests.
+- Exit evidence: chain create (full -> incremental with parent link), forget keep-last 1
+  (child verifies after parent descriptor deleted), GC frees only unreferenced chunks.
+- Next: MCP confirm gates + schedules, then system image (ESP/MSR/Windows partition set).
+- Claim: released by this handover (Tier 2 chunks 9-10 done).
+
 - Status: Tier 2 chunk 9 done (2026-11-25). Tree green, 88 tests.
 - Exit evidence: encrypted round-trip live (CLI + tests); wrong-password/tamper/cross-mode
   cases covered; VHDX of encrypted images works (decrypt-then-export in-process).

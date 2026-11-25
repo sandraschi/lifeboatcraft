@@ -111,6 +111,27 @@ enum ImageCmd {
         /// Env var holding the store password (enables AES-256-GCM)
         #[arg(long, default_value_t = String::new())]
         password_env: String,
+        /// full | incremental | differential (default full)
+        #[arg(long, default_value_t = String::from("full"))]
+        kind: String,
+        /// Parent descriptor path (required unless kind=full)
+        #[arg(long)]
+        parent: Option<PathBuf>,
+    },
+    /// Keep newest N descriptors in a dir; delete the rest + unreferenced chunks
+    Forget {
+        /// Directory holding *.image.json descriptors
+        #[arg(long)]
+        dir: PathBuf,
+        /// Chunk store directory
+        #[arg(long)]
+        store: PathBuf,
+        /// Descriptors to keep (1..=10000)
+        #[arg(long, default_value_t = 3)]
+        keep_last: usize,
+        /// Env var holding the store password (if encrypted)
+        #[arg(long, default_value_t = String::new())]
+        password_env: String,
     },
     /// Image the used clusters of a live volume via VSS into a chunk store
     FromVolume {
@@ -372,13 +393,52 @@ fn open_store(dir: &Path, password_env: &str) -> Result<lifeboat_image::store::F
     }
 }
 
-fn image_create(from: &Path, store_dir: &Path, out: &Path, password_env: &str) -> Value {
+fn parse_kind(raw: &str) -> Result<lifeboat_image::ImageKind, Value> {
+    match raw.trim().to_lowercase().as_str() {
+        "full" | "" => Ok(lifeboat_image::ImageKind::Full),
+        "incremental" => Ok(lifeboat_image::ImageKind::Incremental),
+        "differential" => Ok(lifeboat_image::ImageKind::Differential),
+        other => Err(
+            json!({"error": std::format!("unknown kind: {other} (full|incremental|differential)") }),
+        ),
+    }
+}
+
+fn image_create(
+    from: &Path,
+    store_dir: &Path,
+    out: &Path,
+    password_env: &str,
+    kind: &str,
+    parent: Option<&Path>,
+) -> Value {
     let store = match open_store(store_dir, password_env) {
         Ok(s) => s,
         Err(e) => return e,
     };
-    match lifeboat_image::create_image_from_dir(from, &store, lifeboat_image::ImageKind::Full, None)
-    {
+    let kind = match parse_kind(kind) {
+        Ok(k) => k,
+        Err(e) => return e,
+    };
+    let parent_str = match (&kind, parent) {
+        (lifeboat_image::ImageKind::Full, _) => None,
+        (_, Some(p)) => {
+            // Parent must be a readable descriptor; chains stay self-contained.
+            match std::fs::read_to_string(p) {
+                Ok(text) => match serde_json::from_str::<lifeboat_image::ImageFile>(&text) {
+                    Ok(_) => Some(p.to_string_lossy().to_string()),
+                    Err(e) => {
+                        return json!({"error": std::format!("parent is not an image descriptor: {e}")})
+                    }
+                },
+                Err(e) => return json!({"error": std::format!("parent unreadable: {e}")}),
+            }
+        }
+        (_, None) => {
+            return json!({"error": "incremental/differential needs --parent <descriptor>"})
+        }
+    };
+    match lifeboat_image::create_image_from_dir(from, &store, kind, parent_str) {
         Ok(image) => {
             let text = serde_json::to_string_pretty(&image).unwrap_or_else(|_| "{}".to_string());
             match std::fs::write(out, &text) {
@@ -391,6 +451,17 @@ fn image_create(from: &Path, store_dir: &Path, out: &Path, password_env: &str) -
             }
         }
         Err(e) => json!({"error": e.to_string()}),
+    }
+}
+
+fn image_forget(dir: &Path, store_dir: &Path, keep: usize, password_env: &str) -> Value {
+    let store = match open_store(store_dir, password_env) {
+        Ok(s) => s,
+        Err(e) => return e,
+    };
+    match lifeboat_image::retention::forget_keep_last(dir, &store, keep) {
+        Ok(report) => json!({"forget": report}),
+        Err(e) => json!({"error": e}),
     }
 }
 
@@ -530,7 +601,8 @@ fn tools_list() -> Value {
             {"name": "repo_restore", "description": "Restore a snapshot into an empty dir. Args: {repo, snapshot, to, password_env}."},
             {"name": "repo_check", "description": "Verify a repo. Args: {repo, password_env}."},
             {"name": "repo_forget", "description": "Keep newest N snapshots. Args: {repo, keep_last?, password_env}."},
-            {"name": "image_create", "description": "Image a dir into a chunk store. Args: {from, store, out, password_env? (enables AES-256-GCM)}."},
+            {"name": "image_create", "description": "Image a dir (full|incremental|differential + parent). Args: {from, store, out, password_env?, kind?, parent?}."},
+            {"name": "image_forget", "description": "Keep newest N descriptors + GC unreferenced chunks. Args: {dir, store, keep_last?, password_env?}."},
             {"name": "image_check", "description": "Re-hash every chunk. Args: {image, store, password_env?}."},
             {"name": "image_from_volume", "description": "VSS-snapshot a drive and image used clusters (needs elevation). Args: {volume, store, out, allow_large?, password_env?}."},
             {"name": "image_export", "description": "Export an image as mountable dynamic VHDX. Args: {image, store, out, allow_large?, password_env?}."},
@@ -603,6 +675,17 @@ fn call_tool(name: &str, args: &Value) -> Value {
             &PathBuf::from(arg_str(args, "from", ".")),
             &PathBuf::from(arg_str(args, "store", ".")),
             &PathBuf::from(arg_str(args, "out", "image.json")),
+            &arg_str(args, "password_env", ""),
+            &arg_str(args, "kind", "full"),
+            args.get("parent")
+                .and_then(|v| v.as_str())
+                .map(PathBuf::from)
+                .as_deref(),
+        ),
+        "image_forget" | "image.forget" => image_forget(
+            &PathBuf::from(arg_str(args, "dir", ".")),
+            &PathBuf::from(arg_str(args, "store", ".")),
+            args.get("keep_last").and_then(|v| v.as_u64()).unwrap_or(3) as usize,
             &arg_str(args, "password_env", ""),
         ),
         "image_check" | "image.check" => image_check(
@@ -746,7 +829,22 @@ fn main() {
                 store,
                 out,
                 password_env,
-            } => print_json(&image_create(&from, &store, &out, &password_env)),
+                kind,
+                parent,
+            } => print_json(&image_create(
+                &from,
+                &store,
+                &out,
+                &password_env,
+                &kind,
+                parent.as_deref(),
+            )),
+            ImageCmd::Forget {
+                dir,
+                store,
+                keep_last,
+                password_env,
+            } => print_json(&image_forget(&dir, &store, keep_last, &password_env)),
             ImageCmd::Check {
                 image,
                 store,
@@ -875,6 +973,7 @@ mod tests {
             "repo_check",
             "repo_forget",
             "image_create",
+            "image_forget",
             "image_check",
             "image_from_volume",
             "image_export",
@@ -915,11 +1014,23 @@ mod tests {
         std::fs::write(from.join("a.txt"), "image me").unwrap();
         let store = base.join("store");
         let out = base.join("test.image.json");
-        let v = image_create(&from, &store, &out, "");
+        let v = image_create(&from, &store, &out, "", "full", None);
         assert!(v.get("error").is_none(), "{v}");
         assert!(out.exists());
-        let c = image_check(&out, &store, "");
+        // Incremental child links the parent; store dedupes identical bytes.
+        std::fs::write(from.join("b.txt"), "more").unwrap();
+        let out2 = base.join("test2.image.json");
+        let v2 = image_create(&from, &store, &out2, "", "incremental", Some(out.as_path()));
+        assert!(v2.get("error").is_none(), "{v2}");
+        let c = image_check(&out2, &store, "");
         assert_eq!(c.get("ok").and_then(|o| o.as_bool()), Some(true), "{c}");
+        // Bad kind and missing parent are clean errors, not panics.
+        assert!(image_create(&from, &store, &out2, "", "sideways", None)
+            .get("error")
+            .is_some());
+        assert!(image_create(&from, &store, &out2, "", "incremental", None)
+            .get("error")
+            .is_some());
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -931,8 +1042,35 @@ mod tests {
             &base.join("store"),
             &base.join("out.json"),
             "",
+            "full",
+            None,
         );
         assert!(v.get("error").is_some());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn image_forget_gc_round_trip() {
+        let base = std::env::temp_dir().join("lifeboat-mcp-forget");
+        let _ = std::fs::remove_dir_all(&base);
+        let from = base.join("src");
+        std::fs::create_dir_all(&from).unwrap();
+        std::fs::write(from.join("a.txt"), "keep me").unwrap();
+        let store = base.join("store");
+        let d1 = base.join("a.image.json");
+        let v1 = image_create(&from, &store, &d1, "", "full", None);
+        assert!(v1.get("error").is_none(), "{v1}");
+        std::fs::write(from.join("b.txt"), "new file").unwrap();
+        let d2 = base.join("b.image.json");
+        let v2 = image_create(&from, &store, &d2, "", "incremental", Some(d1.as_path()));
+        assert!(v2.get("error").is_none(), "{v2}");
+        let f = image_forget(&base, &store, 1, "");
+        assert!(f.get("forget").is_some(), "{f}");
+        assert!(!d1.exists());
+        assert!(d2.exists());
+        // Child still verifies after the parent descriptor is gone (self-contained).
+        let c = image_check(&d2, &store, "");
+        assert_eq!(c.get("ok").and_then(|o| o.as_bool()), Some(true), "{c}");
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -945,7 +1083,7 @@ mod tests {
         std::fs::write(from.join("a.txt"), "export me").unwrap();
         let store = base.join("store");
         let desc = base.join("img.json");
-        let v = image_create(&from, &store, &desc, "");
+        let v = image_create(&from, &store, &desc, "", "full", None);
         assert!(v.get("error").is_none(), "{v}");
         let out = base.join("img.vhdx");
         let e = image_export(&desc, &store, &out, false, "");
@@ -964,7 +1102,7 @@ mod tests {
         std::fs::write(from.join("a.txt"), "encrypted me").unwrap();
         let store = base.join("store");
         let out = base.join("enc.image.json");
-        let v = image_create(&from, &store, &out, "LIFEBOAT_TEST_PW");
+        let v = image_create(&from, &store, &out, "LIFEBOAT_TEST_PW", "full", None);
         assert!(v.get("error").is_none(), "{v}");
         assert!(
             v.get("image")
