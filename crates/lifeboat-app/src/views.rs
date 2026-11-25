@@ -193,6 +193,10 @@ fn show_images(app: &mut LifeboatApp, ui: &mut egui::Ui) {
         ui.text_edit_singleline(&mut app.image_store);
     });
     ui.horizontal(|ui| {
+        ui.label("Store password (empty = plaintext):");
+        ui.add(egui::TextEdit::singleline(&mut app.image_password).password(true));
+    });
+    ui.horizontal(|ui| {
         if ui.button("List images").clicked() {
             app.tool_result("images");
         }

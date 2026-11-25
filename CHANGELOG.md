@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-11-25 - Tier 2 chunk 9: chunk-store encryption (AES-256-GCM + Argon2id)
+- Per-store salt, nonce-per-chunk, BLAKE3 still verifies plaintext after decrypt.
+- `--password-env` on all image CLI/MCP paths + GUI password field; wrong-password
+  and tamper cases covered by tests. 88 tests green.
+
 ## 2026-11-25 - Tier 1 chunks 8-9 (VHDX export, GUI verify/export)
 - VHDX writer verified against real Windows images (Docker ext4.vhdx, swap.vhdx):
   plain CRC-32C, 32-byte metadata entries at +0x20, real item GUIDs.

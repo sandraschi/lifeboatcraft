@@ -108,6 +108,9 @@ enum ImageCmd {
         /// Output descriptor path (*.image.json)
         #[arg(long)]
         out: PathBuf,
+        /// Env var holding the store password (enables AES-256-GCM)
+        #[arg(long, default_value_t = String::new())]
+        password_env: String,
     },
     /// Image the used clusters of a live volume via VSS into a chunk store
     FromVolume {
@@ -123,6 +126,9 @@ enum ImageCmd {
         /// Allow volumes with more than 32 GiB allocated
         #[arg(long, default_value_t = false)]
         allow_large: bool,
+        /// Env var holding the store password (enables AES-256-GCM)
+        #[arg(long, default_value_t = String::new())]
+        password_env: String,
     },
     /// Export an image descriptor as a mountable dynamic VHDX
     Export {
@@ -138,6 +144,9 @@ enum ImageCmd {
         /// Allow virtual disks larger than 32 GiB
         #[arg(long, default_value_t = false)]
         allow_large: bool,
+        /// Env var holding the store password (if encrypted)
+        #[arg(long, default_value_t = String::new())]
+        password_env: String,
     },
     /// Re-hash every chunk of an image descriptor
     Check {
@@ -147,6 +156,9 @@ enum ImageCmd {
         /// Chunk store directory
         #[arg(long)]
         store: PathBuf,
+        /// Env var holding the store password (if encrypted)
+        #[arg(long, default_value_t = String::new())]
+        password_env: String,
     },
 }
 
@@ -343,10 +355,27 @@ fn read_image_file(path: &Path) -> Result<lifeboat_image::ImageFile, String> {
     serde_json::from_str(&text).map_err(|e| std::format!("parse image descriptor: {e}"))
 }
 
-fn image_create(from: &Path, store_dir: &Path, out: &Path) -> Value {
-    let store = match lifeboat_image::store::FileStore::open(store_dir) {
+fn read_password_opt(env_name: &str) -> Result<Option<String>, Value> {
+    if env_name.trim().is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(read_password(env_name)?))
+}
+
+fn open_store(dir: &Path, password_env: &str) -> Result<lifeboat_image::store::FileStore, Value> {
+    match read_password_opt(password_env)? {
+        Some(pw) => lifeboat_image::store::FileStore::open_encrypted(dir, &pw)
+            .map_err(|e| json!({"error": e.to_string()})),
+        None => {
+            lifeboat_image::store::FileStore::open(dir).map_err(|e| json!({"error": e.to_string()}))
+        }
+    }
+}
+
+fn image_create(from: &Path, store_dir: &Path, out: &Path, password_env: &str) -> Value {
+    let store = match open_store(store_dir, password_env) {
         Ok(s) => s,
-        Err(e) => return json!({"error": e.to_string()}),
+        Err(e) => return e,
     };
     match lifeboat_image::create_image_from_dir(from, &store, lifeboat_image::ImageKind::Full, None)
     {
@@ -365,14 +394,14 @@ fn image_create(from: &Path, store_dir: &Path, out: &Path) -> Value {
     }
 }
 
-fn image_check(image_path: &Path, store_dir: &Path) -> Value {
+fn image_check(image_path: &Path, store_dir: &Path, password_env: &str) -> Value {
     let image = match read_image_file(image_path) {
         Ok(i) => i,
         Err(e) => return json!({"error": e}),
     };
-    let store = match lifeboat_image::store::FileStore::open(store_dir) {
+    let store = match open_store(store_dir, password_env) {
         Ok(s) => s,
-        Err(e) => return json!({"error": e.to_string()}),
+        Err(e) => return e,
     };
     match lifeboat_image::verify_image(&image, &store) {
         Ok(bytes) => json!({"ok": true, "bytes_verified": bytes, "chunks": image.chunks.len()}),
@@ -405,10 +434,16 @@ fn volume_bitmap(volume: &str, max_runs: usize) -> Value {
     }
 }
 
-fn image_from_volume(volume: &str, store_dir: &Path, out: &Path, allow_large: bool) -> Value {
-    let store = match lifeboat_image::store::FileStore::open(store_dir) {
+fn image_from_volume(
+    volume: &str,
+    store_dir: &Path,
+    out: &Path,
+    allow_large: bool,
+    password_env: &str,
+) -> Value {
+    let store = match open_store(store_dir, password_env) {
         Ok(s) => s,
-        Err(e) => return json!({"error": e.to_string()}),
+        Err(e) => return e,
     };
     let max = if allow_large {
         u64::MAX
@@ -437,14 +472,20 @@ fn image_from_volume(volume: &str, store_dir: &Path, out: &Path, allow_large: bo
     }
 }
 
-fn image_export(image_path: &Path, store_dir: &Path, out: &Path, allow_large: bool) -> Value {
+fn image_export(
+    image_path: &Path,
+    store_dir: &Path,
+    out: &Path,
+    allow_large: bool,
+    password_env: &str,
+) -> Value {
     let image = match read_image_file(image_path) {
         Ok(i) => i,
         Err(e) => return json!({"error": e}),
     };
-    let store = match lifeboat_image::store::FileStore::open(store_dir) {
+    let store = match open_store(store_dir, password_env) {
         Ok(s) => s,
-        Err(e) => return json!({"error": e.to_string()}),
+        Err(e) => return e,
     };
     let max = if allow_large {
         u64::MAX
@@ -489,10 +530,10 @@ fn tools_list() -> Value {
             {"name": "repo_restore", "description": "Restore a snapshot into an empty dir. Args: {repo, snapshot, to, password_env}."},
             {"name": "repo_check", "description": "Verify a repo. Args: {repo, password_env}."},
             {"name": "repo_forget", "description": "Keep newest N snapshots. Args: {repo, keep_last?, password_env}."},
-            {"name": "image_create", "description": "Image a directory into a chunk store. Args: {from, store, out}."},
-            {"name": "image_check", "description": "Re-hash every chunk of an image. Args: {image, store}."},
-            {"name": "image_from_volume", "description": "VSS-snapshot a drive and image used clusters (needs elevation). Args: {volume, store, out, allow_large?}."},
-            {"name": "image_export", "description": "Export an image as mountable dynamic VHDX. Args: {image, store, out, allow_large?}."},
+            {"name": "image_create", "description": "Image a dir into a chunk store. Args: {from, store, out, password_env? (enables AES-256-GCM)}."},
+            {"name": "image_check", "description": "Re-hash every chunk. Args: {image, store, password_env?}."},
+            {"name": "image_from_volume", "description": "VSS-snapshot a drive and image used clusters (needs elevation). Args: {volume, store, out, allow_large?, password_env?}."},
+            {"name": "image_export", "description": "Export an image as mountable dynamic VHDX. Args: {image, store, out, allow_large?, password_env?}."},
             {"name": "volume_snapshot", "description": "Create a VSS snapshot (proof only, deleted on exit; needs elevation). Args: {volume}."},
             {"name": "volume_bitmap", "description": "List allocated cluster runs (needs elevation). Args: {volume, max_runs?}."}
         ]
@@ -562,10 +603,12 @@ fn call_tool(name: &str, args: &Value) -> Value {
             &PathBuf::from(arg_str(args, "from", ".")),
             &PathBuf::from(arg_str(args, "store", ".")),
             &PathBuf::from(arg_str(args, "out", "image.json")),
+            &arg_str(args, "password_env", ""),
         ),
         "image_check" | "image.check" => image_check(
             &PathBuf::from(arg_str(args, "image", ".")),
             &PathBuf::from(arg_str(args, "store", ".")),
+            &arg_str(args, "password_env", ""),
         ),
         "image_from_volume" | "image.from_volume" => image_from_volume(
             &arg_str(args, "volume", "C:"),
@@ -574,6 +617,7 @@ fn call_tool(name: &str, args: &Value) -> Value {
             args.get("allow_large")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false),
+            &arg_str(args, "password_env", ""),
         ),
         "image_export" | "image.export" => image_export(
             &PathBuf::from(arg_str(args, "image", ".")),
@@ -582,6 +626,7 @@ fn call_tool(name: &str, args: &Value) -> Value {
             args.get("allow_large")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false),
+            &arg_str(args, "password_env", ""),
         ),
         "volume_snapshot" | "volume.snapshot" => volume_snapshot(&arg_str(args, "volume", "C:")),
         "volume_bitmap" | "volume.bitmap" => volume_bitmap(
@@ -696,20 +741,43 @@ fn main() {
             },
         },
         Cmd::Image { cmd } => match cmd {
-            ImageCmd::Create { from, store, out } => print_json(&image_create(&from, &store, &out)),
-            ImageCmd::Check { image, store } => print_json(&image_check(&image, &store)),
+            ImageCmd::Create {
+                from,
+                store,
+                out,
+                password_env,
+            } => print_json(&image_create(&from, &store, &out, &password_env)),
+            ImageCmd::Check {
+                image,
+                store,
+                password_env,
+            } => print_json(&image_check(&image, &store, &password_env)),
             ImageCmd::FromVolume {
                 volume,
                 store,
                 out,
                 allow_large,
-            } => print_json(&image_from_volume(&volume, &store, &out, allow_large)),
+                password_env,
+            } => print_json(&image_from_volume(
+                &volume,
+                &store,
+                &out,
+                allow_large,
+                &password_env,
+            )),
             ImageCmd::Export {
                 image,
                 store,
                 out,
                 allow_large,
-            } => print_json(&image_export(&image, &store, &out, allow_large)),
+                password_env,
+            } => print_json(&image_export(
+                &image,
+                &store,
+                &out,
+                allow_large,
+                &password_env,
+            )),
         },
         Cmd::Volume { cmd } => match cmd {
             VolumeCmd::Snapshot { volume } => print_json(&volume_snapshot(&volume)),
@@ -833,6 +901,7 @@ mod tests {
             &PathBuf::from("D:/nope-store"),
             &PathBuf::from("D:/nope.json"),
             false,
+            "",
         );
         assert!(f.get("error").is_some() || f.get("image").is_some(), "{f}");
     }
@@ -846,10 +915,10 @@ mod tests {
         std::fs::write(from.join("a.txt"), "image me").unwrap();
         let store = base.join("store");
         let out = base.join("test.image.json");
-        let v = image_create(&from, &store, &out);
+        let v = image_create(&from, &store, &out, "");
         assert!(v.get("error").is_none(), "{v}");
         assert!(out.exists());
-        let c = image_check(&out, &store);
+        let c = image_check(&out, &store, "");
         assert_eq!(c.get("ok").and_then(|o| o.as_bool()), Some(true), "{c}");
         let _ = std::fs::remove_dir_all(&base);
     }
@@ -861,6 +930,7 @@ mod tests {
             &base.join("nope"),
             &base.join("store"),
             &base.join("out.json"),
+            "",
         );
         assert!(v.get("error").is_some());
         let _ = std::fs::remove_dir_all(&base);
@@ -875,12 +945,45 @@ mod tests {
         std::fs::write(from.join("a.txt"), "export me").unwrap();
         let store = base.join("store");
         let desc = base.join("img.json");
-        let v = image_create(&from, &store, &desc);
+        let v = image_create(&from, &store, &desc, "");
         assert!(v.get("error").is_none(), "{v}");
         let out = base.join("img.vhdx");
-        let e = image_export(&desc, &store, &out, false);
+        let e = image_export(&desc, &store, &out, false, "");
         assert!(e.get("exported").is_some(), "{e}");
         assert!(out.exists());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn encrypted_image_round_trip_cli() {
+        std::env::set_var("LIFEBOAT_TEST_PW", "cli-test-pw");
+        let base = std::env::temp_dir().join("lifeboat-mcp-enc");
+        let _ = std::fs::remove_dir_all(&base);
+        let from = base.join("src");
+        std::fs::create_dir_all(&from).unwrap();
+        std::fs::write(from.join("a.txt"), "encrypted me").unwrap();
+        let store = base.join("store");
+        let out = base.join("enc.image.json");
+        let v = image_create(&from, &store, &out, "LIFEBOAT_TEST_PW");
+        assert!(v.get("error").is_none(), "{v}");
+        assert!(
+            v.get("image")
+                .and_then(|h| h.get("encrypted"))
+                .and_then(|e| e.as_bool())
+                == Some(true),
+            "{v}"
+        );
+        let c = image_check(&out, &store, "LIFEBOAT_TEST_PW");
+        assert_eq!(c.get("ok").and_then(|o| o.as_bool()), Some(true), "{c}");
+        // Wrong password fails cleanly.
+        std::env::set_var("LIFEBOAT_TEST_PW_WRONG", "nope");
+        let c2 = image_check(&out, &store, "LIFEBOAT_TEST_PW_WRONG");
+        assert!(c2.get("error").is_some());
+        // No password fails cleanly.
+        let c3 = image_check(&out, &store, "");
+        assert!(c3.get("error").is_some());
+        std::env::remove_var("LIFEBOAT_TEST_PW");
+        std::env::remove_var("LIFEBOAT_TEST_PW_WRONG");
         let _ = std::fs::remove_dir_all(&base);
     }
 }

@@ -52,8 +52,21 @@ pub struct LifeboatApp {
     pub llm_test: Option<String>,
     pub image_path: String,
     pub image_store: String,
+    pub image_password: String,
     pub image_result: Option<String>,
     skin_applied: Option<state::Skin>,
+}
+
+fn open_store_ui(
+    dir: &std::path::Path,
+    password: &str,
+) -> Result<lifeboat_image::store::FileStore, String> {
+    if password.trim().is_empty() {
+        lifeboat_image::store::FileStore::open(dir).map_err(|e| e.to_string())
+    } else {
+        lifeboat_image::store::FileStore::open_encrypted(dir, password.trim())
+            .map_err(|e| e.to_string())
+    }
 }
 
 impl LifeboatApp {
@@ -89,6 +102,7 @@ impl LifeboatApp {
             llm_test: None,
             image_path: String::new(),
             image_store: String::new(),
+            image_password: String::new(),
             image_result: None,
             skin_applied: None,
         }
@@ -199,13 +213,13 @@ impl LifeboatApp {
     pub fn verify_image_ui(&mut self) {
         let path = std::path::PathBuf::from(self.image_path.trim());
         let store_dir = std::path::PathBuf::from(self.image_store.trim());
+        let pw = std::mem::take(&mut self.image_password);
         let out = (|| -> Result<String, String> {
             let text =
                 std::fs::read_to_string(&path).map_err(|e| std::format!("read descriptor: {e}"))?;
             let image: lifeboat_image::ImageFile =
                 serde_json::from_str(&text).map_err(|e| std::format!("parse descriptor: {e}"))?;
-            let store =
-                lifeboat_image::store::FileStore::open(&store_dir).map_err(|e| e.to_string())?;
+            let store = open_store_ui(&store_dir, &pw)?;
             let bytes = lifeboat_image::verify_image(&image, &store).map_err(|e| e.to_string())?;
             Ok(std::format!(
                 "verified {} chunks, {bytes} bytes",
@@ -227,6 +241,7 @@ impl LifeboatApp {
     pub fn export_vhdx_ui(&mut self, allow_large: bool) {
         let path = std::path::PathBuf::from(self.image_path.trim());
         let store_dir = std::path::PathBuf::from(self.image_store.trim());
+        let pw = std::mem::take(&mut self.image_password);
         let out = path.with_extension("vhdx");
         let out_s = out.to_string_lossy().to_string();
         let max = if allow_large {
@@ -239,8 +254,7 @@ impl LifeboatApp {
                 std::fs::read_to_string(&path).map_err(|e| std::format!("read descriptor: {e}"))?;
             let image: lifeboat_image::ImageFile =
                 serde_json::from_str(&text).map_err(|e| std::format!("parse descriptor: {e}"))?;
-            let store =
-                lifeboat_image::store::FileStore::open(&store_dir).map_err(|e| e.to_string())?;
+            let store = open_store_ui(&store_dir, &pw)?;
             let stats = lifeboat_vhdx::export_image(&image, &store, &out, max)
                 .map_err(|e| e.to_string())?;
             Ok(std::format!(

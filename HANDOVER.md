@@ -1,12 +1,9 @@
 # HANDOVER - lifeboatcraft
 
-- Status: Tier 1 chunks 0-8 done (2026-11-25). Tree green, 82 tests.
-- Exit evidence: engine tests green incl. live-skip guards; CLI/MCP/GUI probes green;
-  VSS path verified to privilege boundary; VHDX output parsed by Windows Get-DiskImage
-  (BlockSize 1MiB, dynamic, 8 MiB virtual). Mount + live snapshot need elevation.
-- Next: elevated on Goliath: `volume snapshot`, `image from-volume` on a test volume,
-  mount an exported VHDX, verify + restic check.
-  Then Tier 2 (system image, incrementals, encryption, schedules, retention).
+- Status: Tier 2 chunk 9 done (2026-11-25). Tree green, 88 tests.
+- Exit evidence: encrypted round-trip live (CLI + tests); wrong-password/tamper/cross-mode
+  cases covered; VHDX of encrypted images works (decrypt-then-export in-process).
+- Next: Tier 2 incremental/differential chains + retention, then system image, schedules.
 - Claim: released by this handover (Tier 1 chunks done).
 
 - Status: Tier 0 DONE (2026-11-25, 4 commits on main, tree clean). Ready for Tier 1 (opencode session C).
