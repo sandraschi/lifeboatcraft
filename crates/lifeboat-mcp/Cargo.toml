@@ -13,6 +13,7 @@ serde.workspace = true
 serde_json.workspace = true
 clap.workspace = true
 lifeboat-core = { path = "../lifeboat-core" }
+lifeboat-repo = { path = "../lifeboat-repo" }
 
 [lints]
 workspace = true

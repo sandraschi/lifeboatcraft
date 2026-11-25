@@ -189,10 +189,7 @@ impl RuleBundle {
                 continue;
             }
             let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
-            let rel = p
-                .strip_prefix(root)
-                .unwrap_or(p)
-                .to_path_buf();
+            let rel = p.strip_prefix(root).unwrap_or(p).to_path_buf();
             let rel_forward = PathBuf::from(rel.to_string_lossy().replace('\\', "/"));
             out.push(self.decide(&rel_forward, size, 0));
         }
@@ -251,6 +248,7 @@ pub fn bundle_dev_repo_farm() -> RuleBundle {
                 name: "working-tree".to_string(),
                 include_globs: vec!["**".to_string()],
                 exclude_globs: vec![
+                    "**/.git/**".to_string(),
                     "**/target/**".to_string(),
                     "**/node_modules/**".to_string(),
                     "**/.venv/**".to_string(),
@@ -264,6 +262,15 @@ pub fn bundle_dev_repo_farm() -> RuleBundle {
             },
         ],
     }
+}
+
+/// All shipped bundles (PRD sec 11: user profile + dev repo farm; more in later tiers).
+pub fn shipped_bundles() -> Vec<RuleBundle> {
+    vec![bundle_user_profile(), bundle_dev_repo_farm()]
+}
+
+pub fn bundle_by_name(name: &str) -> Option<RuleBundle> {
+    shipped_bundles().into_iter().find(|b| b.name == name)
 }
 
 pub fn decide_stub(path: &str) -> RuleDecision {
@@ -356,10 +363,12 @@ mod tests {
             }],
         };
         let out = b.dry_run(&dir, 100).unwrap();
-        assert!(out.iter().any(|d| d.path.ends_with("a.rs")
-            && d.outcome == RuleOutcome::Included));
-        assert!(out.iter().any(|d| d.path.ends_with("b.tmp")
-            && d.outcome == RuleOutcome::ExcludedByRule));
+        assert!(out
+            .iter()
+            .any(|d| d.path.ends_with("a.rs") && d.outcome == RuleOutcome::Included));
+        assert!(out
+            .iter()
+            .any(|d| d.path.ends_with("b.tmp") && d.outcome == RuleOutcome::ExcludedByRule));
         let _ = fs::remove_dir_all(&dir);
     }
 }
