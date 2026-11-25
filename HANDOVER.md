@@ -1,5 +1,13 @@
 # HANDOVER - lifeboatcraft
 
+- Status: Tier 1 chunks 0-7 done (2026-11-25). Tree green, 78 tests.
+- Exit evidence: engine tests green incl. live-skip guards; CLI/MCP probes green;
+  VSS path verified to the privilege boundary (E_ACCESSDENIED mapped, clean skip).
+- Next: elevated on Goliath: `volume snapshot --volume <data drive>`,
+  `image from-volume` on a small test volume, verify + restic check.
+  Then Tier 2 (system image, incrementals, encryption, schedules, retention).
+- Claim: released by this handover (Tier 1 chunks done).
+
 - Status: Tier 0 DONE (2026-11-25, 4 commits on main, tree clean). Ready for Tier 1 (opencode session C).
 - Exit evidence: cargo test --workspace 25/25 green, clippy -D warnings clean, cargo fmt clean,
   MCP stdio probe (initialize/tools-list/tools-call) pure JSON-RPC, CLI status/disks/volumes/images

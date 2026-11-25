@@ -20,6 +20,12 @@ pub struct ImageHeader {
     pub kind: ImageKind,
     pub parent: Option<String>,
     pub chunk_count: u32,
+    /// Source volume for block images (e.g. "C:"); None for stream images.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_volume: Option<String>,
+    /// Bytes per cluster for block images; None for stream images.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cluster_bytes: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -35,6 +41,9 @@ pub struct ChunkRef {
     pub index: u32,
     pub hash_hex: String,
     pub bytes: u64,
+    /// Starting logical cluster number for block images; None for stream chunks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lcn: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -64,6 +73,8 @@ impl ImageHeader {
             kind: ImageKind::Full,
             parent: None,
             chunk_count: 0,
+            source_volume: None,
+            cluster_bytes: None,
         }
     }
 
@@ -143,6 +154,7 @@ pub fn write_stream<R: Read>(
             index,
             hash_hex,
             bytes: filled as u64,
+            lcn: None,
         });
         index = index.saturating_add(1);
         if index == u32::MAX {
@@ -162,6 +174,7 @@ pub fn write_stream<R: Read>(
         index,
         hash_hex: manifest_hash,
         bytes: manifest_json.len() as u64,
+        lcn: None,
     });
     let mut header = ImageHeader {
         magic: *IMAGE_FORMAT_MAGIC,
@@ -169,6 +182,8 @@ pub fn write_stream<R: Read>(
         kind,
         parent,
         chunk_count: 0,
+        source_volume: None,
+        cluster_bytes: None,
     };
     if chunks.len() > 16_000_000 {
         return Err(ImageError::HostileInput(
@@ -216,6 +231,7 @@ pub fn create_image_from_dir(
                 index,
                 hash_hex,
                 bytes: piece.len() as u64,
+                lcn: None,
             });
             index = index.saturating_add(1);
         }
@@ -228,6 +244,7 @@ pub fn create_image_from_dir(
         index,
         hash_hex: manifest_hash,
         bytes: manifest_json.len() as u64,
+        lcn: None,
     });
     let mut header = ImageHeader {
         magic: *IMAGE_FORMAT_MAGIC,
@@ -235,6 +252,8 @@ pub fn create_image_from_dir(
         kind,
         parent,
         chunk_count: 0,
+        source_volume: None,
+        cluster_bytes: None,
     };
     if chunks.len() > 16_000_000 {
         return Err(ImageError::HostileInput(
@@ -350,6 +369,16 @@ mod tests {
         let mut h = ImageHeader::new_full();
         h.chunk_count = u32::MAX;
         assert!(matches!(h.validate(), Err(ImageError::HostileInput(_))));
+    }
+
+    #[test]
+    fn old_descriptors_without_lcn_still_parse() {
+        // Chunk-6 descriptors have no lcn/source_volume/cluster_bytes.
+        let old = r#"{"header":{"magic":[76,66,79,65,84,73,77,71],"version":1,"kind":"full","parent":null,"chunk_count":1},"chunks":[{"index":0,"hash_hex":"aa","bytes":3}]}"#;
+        let image: ImageFile = serde_json::from_str(old).unwrap();
+        assert_eq!(image.chunks[0].lcn, None);
+        assert_eq!(image.header.source_volume, None);
+        assert_eq!(image.header.cluster_bytes, None);
     }
 
     #[test]

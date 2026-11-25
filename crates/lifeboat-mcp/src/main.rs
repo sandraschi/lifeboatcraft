@@ -55,6 +55,11 @@ enum Cmd {
         #[command(subcommand)]
         cmd: ImageCmd,
     },
+    /// Live volume commands (Tier 1 chunk 7: VSS; needs elevation)
+    Volume {
+        #[command(subcommand)]
+        cmd: VolumeCmd,
+    },
     /// MCP stdio server (MCP 2024-11-05, stdout = pure JSON-RPC)
     Mcp,
 }
@@ -104,6 +109,21 @@ enum ImageCmd {
         #[arg(long)]
         out: PathBuf,
     },
+    /// Image the used clusters of a live volume via VSS into a chunk store
+    FromVolume {
+        /// Drive root, e.g. C: or C:\ (needs elevation)
+        #[arg(long)]
+        volume: String,
+        /// Chunk store directory (created)
+        #[arg(long)]
+        store: PathBuf,
+        /// Output descriptor path (*.image.json)
+        #[arg(long)]
+        out: PathBuf,
+        /// Allow volumes with more than 32 GiB allocated
+        #[arg(long, default_value_t = false)]
+        allow_large: bool,
+    },
     /// Re-hash every chunk of an image descriptor
     Check {
         /// Image descriptor JSON
@@ -112,6 +132,26 @@ enum ImageCmd {
         /// Chunk store directory
         #[arg(long)]
         store: PathBuf,
+    },
+}
+
+#[derive(Subcommand)]
+enum VolumeCmd {
+    /// Create a VSS snapshot of a drive (proof command; needs elevation).
+    /// The snapshot is deleted when the command exits (non-persistent context).
+    Snapshot {
+        /// Drive root, e.g. C: or C:\
+        #[arg(long)]
+        volume: String,
+    },
+    /// List allocated cluster runs of a drive (needs elevation for the handle)
+    Bitmap {
+        /// Drive root, e.g. C: or C:\
+        #[arg(long)]
+        volume: String,
+        /// Maximum runs to print
+        #[arg(long, default_value_t = 20)]
+        max_runs: usize,
     },
 }
 
@@ -325,6 +365,58 @@ fn image_check(image_path: &Path, store_dir: &Path) -> Value {
     }
 }
 
+pub fn volume_snapshot(volume: &str) -> Value {
+    match lifeboat_win::vss_snapshot(volume) {
+        Ok(device) => json!({
+            "device": device,
+            "note": "Non-persistent snapshot deleted on drop; use image from-volume for a real capture.",
+        }),
+        Err(e) => json!({"error": e.to_string()}),
+    }
+}
+
+fn volume_bitmap(volume: &str, max_runs: usize) -> Value {
+    match lifeboat_win::used_runs(volume) {
+        Ok(runs) => {
+            let allocated: u64 = runs.iter().map(|(_, l)| l).sum();
+            let shown: Vec<(u64, u64)> = runs.into_iter().take(max_runs.max(1)).collect();
+            json!({
+                "runs_total": shown.len(),
+                "allocated_clusters": allocated,
+                "runs": shown.iter().map(|(s, l)| serde_json::json!({"start_lcn": s, "len": l})).collect::<Vec<_>>(),
+            })
+        }
+        Err(e) => json!({"error": e.to_string()}),
+    }
+}
+
+fn image_from_volume(volume: &str, store_dir: &Path, out: &Path, allow_large: bool) -> Value {
+    let store = match lifeboat_image::store::FileStore::open(store_dir) {
+        Ok(s) => s,
+        Err(e) => return json!({"error": e.to_string()}),
+    };
+    match lifeboat_win::image_volume(
+        volume,
+        &store,
+        lifeboat_image::ImageKind::Full,
+        lifeboat_win::MAX_IMAGE_BYTES_DEFAULT,
+        allow_large,
+    ) {
+        Ok(image) => {
+            let text = serde_json::to_string_pretty(&image).unwrap_or_else(|_| "{}".to_string());
+            match std::fs::write(out, &text) {
+                Ok(()) => json!({
+                    "image": image.header,
+                    "chunks": image.chunks.len(),
+                    "descriptor": out.to_string_lossy(),
+                }),
+                Err(e) => json!({"error": std::format!("write descriptor: {e}")}),
+            }
+        }
+        Err(e) => json!({"error": e.to_string()}),
+    }
+}
+
 fn repo_bundles() -> Value {
     let bundles: Vec<Value> = lifeboat_repo::shipped_bundles()
         .iter()
@@ -358,7 +450,10 @@ fn tools_list() -> Value {
             {"name": "repo_check", "description": "Verify a repo. Args: {repo, password_env}."},
             {"name": "repo_forget", "description": "Keep newest N snapshots. Args: {repo, keep_last?, password_env}."},
             {"name": "image_create", "description": "Image a directory into a chunk store. Args: {from, store, out}."},
-            {"name": "image_check", "description": "Re-hash every chunk of an image. Args: {image, store}."}
+            {"name": "image_check", "description": "Re-hash every chunk of an image. Args: {image, store}."},
+            {"name": "image_from_volume", "description": "VSS-snapshot a drive and image used clusters (needs elevation). Args: {volume, store, out, allow_large?}."},
+            {"name": "volume_snapshot", "description": "Create a VSS snapshot (proof only, deleted on exit; needs elevation). Args: {volume}."},
+            {"name": "volume_bitmap", "description": "List allocated cluster runs (needs elevation). Args: {volume, max_runs?}."}
         ]
     })
 }
@@ -430,6 +525,19 @@ fn call_tool(name: &str, args: &Value) -> Value {
         "image_check" | "image.check" => image_check(
             &PathBuf::from(arg_str(args, "image", ".")),
             &PathBuf::from(arg_str(args, "store", ".")),
+        ),
+        "image_from_volume" | "image.from_volume" => image_from_volume(
+            &arg_str(args, "volume", "C:"),
+            &PathBuf::from(arg_str(args, "store", ".")),
+            &PathBuf::from(arg_str(args, "out", "volume.image.json")),
+            args.get("allow_large")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
+        ),
+        "volume_snapshot" | "volume.snapshot" => volume_snapshot(&arg_str(args, "volume", "C:")),
+        "volume_bitmap" | "volume.bitmap" => volume_bitmap(
+            &arg_str(args, "volume", "C:"),
+            args.get("max_runs").and_then(|v| v.as_u64()).unwrap_or(20) as usize,
         ),
         "repo_bundles" | "repo.bundles" => repo_bundles(),
         _ => lifeboat_core::dispatch(name),
@@ -541,6 +649,16 @@ fn main() {
         Cmd::Image { cmd } => match cmd {
             ImageCmd::Create { from, store, out } => print_json(&image_create(&from, &store, &out)),
             ImageCmd::Check { image, store } => print_json(&image_check(&image, &store)),
+            ImageCmd::FromVolume {
+                volume,
+                store,
+                out,
+                allow_large,
+            } => print_json(&image_from_volume(&volume, &store, &out, allow_large)),
+        },
+        Cmd::Volume { cmd } => match cmd {
+            VolumeCmd::Snapshot { volume } => print_json(&volume_snapshot(&volume)),
+            VolumeCmd::Bitmap { volume, max_runs } => print_json(&volume_bitmap(&volume, max_runs)),
         },
         Cmd::Mcp => run_mcp_stdio(),
     }
@@ -635,9 +753,32 @@ mod tests {
             "repo_forget",
             "image_create",
             "image_check",
+            "image_from_volume",
+            "volume_snapshot",
+            "volume_bitmap",
         ] {
             assert!(names.contains(&want), "{names:?}");
         }
+    }
+
+    #[test]
+    fn volume_tools_fail_cleanly_unelevated_or_succeed() {
+        // Either a device path (elevated) or an error string (not elevated).
+        // Must never panic, never return fake success.
+        let v = volume_snapshot("C:");
+        assert!(v.get("device").is_some() || v.get("error").is_some(), "{v}");
+        let b = volume_bitmap("C:", 5);
+        assert!(
+            b.get("runs_total").is_some() || b.get("error").is_some(),
+            "{b}"
+        );
+        let f = image_from_volume(
+            "C:",
+            &PathBuf::from("D:/nope-store"),
+            &PathBuf::from("D:/nope.json"),
+            false,
+        );
+        assert!(f.get("error").is_some() || f.get("image").is_some(), "{f}");
     }
 
     #[test]

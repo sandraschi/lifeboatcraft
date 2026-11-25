@@ -22,7 +22,7 @@ WinRE rescue media, plus dedup file repos (rustic), VHDX export, and Hyper-V res
 | backup dry-run + repo bundles | Implemented (Tier 1) | rule bundles, gitignore honoring, writes nothing |
 | Sources treemap (squarified cushion, click-to-rule) | Implemented (Tier 1) | egui_treemap, colored by outcome |
 | Skins, Help Center, chat dock, LLM discovery, Settings | Implemented Tier-1 slice (PRD sec 14) | Dark/Light/RescueAmber, 7 help tabs, Ollama/LMStudio probe, full Settings page |
-| VSS snapshots, used-block imaging | Planned | Tier 1 chunk 7, lifeboat-win |
+| VSS snapshots, used-block imaging | Partial: hand-rolled VSS COM verified to privilege boundary (elevated run pending), bitmap/run reader + block image writer live | lifeboat-win vss/volume, `volume` + `image from-volume` CLI/MCP |
 | Own image format (zstd + BLAKE3 live, AES-256-GCM Tier 2) | Partial: chunk store + create/verify/extract live; VSS block source next | lifeboat-image store, `image create/check` CLI+MCP |
 | check, VHDX export + mount | Partial: `image check` live | VHDX writer chunk 8 |
 | Incremental/differential, encryption, schedules, retention | Planned | Tier 2 |

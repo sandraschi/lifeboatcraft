@@ -2746,6 +2746,7 @@ dependencies = [
  "lifeboat-core",
  "lifeboat-image",
  "lifeboat-repo",
+ "lifeboat-win",
  "serde",
  "serde_json",
 ]
@@ -2791,8 +2792,10 @@ dependencies = [
 name = "lifeboat-win"
 version = "0.1.0"
 dependencies = [
+ "lifeboat-image",
  "serde",
  "serde_json",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
