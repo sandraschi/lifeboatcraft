@@ -10,6 +10,9 @@ serde_json.workspace = true
 lifeboat-core = { path = "../lifeboat-core" }
 zstd = "0.13"
 blake3 = "1.8"
+aes-gcm = "0.11"
+argon2 = "0.6"
+rand = "0.10"
 
 [lints]
 workspace = true

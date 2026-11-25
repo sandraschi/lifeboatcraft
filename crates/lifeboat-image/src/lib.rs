@@ -26,6 +26,13 @@ pub struct ImageHeader {
     /// Bytes per cluster for block images; None for stream images.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cluster_bytes: Option<u32>,
+    /// True when chunk payloads are AES-256-GCM encrypted (Argon2id key).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub encrypted: bool,
+}
+
+fn is_false(b: &bool) -> bool {
+    !b
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -75,6 +82,7 @@ impl ImageHeader {
             chunk_count: 0,
             source_volume: None,
             cluster_bytes: None,
+            encrypted: false,
         }
     }
 
@@ -184,6 +192,7 @@ pub fn write_stream<R: Read>(
         chunk_count: 0,
         source_volume: None,
         cluster_bytes: None,
+        encrypted: store.is_encrypted(),
     };
     if chunks.len() > 16_000_000 {
         return Err(ImageError::HostileInput(
@@ -254,6 +263,7 @@ pub fn create_image_from_dir(
         chunk_count: 0,
         source_volume: None,
         cluster_bytes: None,
+        encrypted: store.is_encrypted(),
     };
     if chunks.len() > 16_000_000 {
         return Err(ImageError::HostileInput(

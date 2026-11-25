@@ -341,6 +341,7 @@ fn image_open_snapshot(
         chunk_count: 0,
         source_volume: Some(root.to_string()),
         cluster_bytes: Some(cbytes as u32),
+        encrypted: store.is_encrypted(),
     };
     if chunks.len() > 16_000_000 {
         return Err(WinError::HostileInput(
