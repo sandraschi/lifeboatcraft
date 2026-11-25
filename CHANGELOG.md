@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-11-25 - Tier 2 chunk 11: MCP confirm gates + schedules (99 tests)
+- Every mutating MCP tool requires {"confirm": true}; read tools stay ungated.
+- JSON schedules (daily/weekly/once), `schedule add/list/rm/run-due`; run-due
+  executes image snapshots + rustic backups (passwords via named env vars).
+  `add` prints the schtasks line; nothing is registered without the user.
+
 ## 2026-11-25 - Tier 2 chunk 10: incremental chains + retention
 - `image create --kind full|incremental|differential --parent`: parent links recorded,
   storage dedupes by hash, images stay self-contained (verify/export need no chain walk).

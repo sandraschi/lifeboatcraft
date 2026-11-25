@@ -11,6 +11,7 @@ path = "src/main.rs"
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
+chrono.workspace = true
 clap.workspace = true
 lifeboat-core = { path = "../lifeboat-core" }
 lifeboat-repo = { path = "../lifeboat-repo" }

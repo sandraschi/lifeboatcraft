@@ -60,6 +60,11 @@ enum Cmd {
         #[command(subcommand)]
         cmd: VolumeCmd,
     },
+    /// Scheduled tasks (Tier 2 chunk 11)
+    Schedule {
+        #[command(subcommand)]
+        cmd: ScheduleCmd,
+    },
     /// MCP stdio server (MCP 2024-11-05, stdout = pure JSON-RPC)
     Mcp,
 }
@@ -200,6 +205,51 @@ enum VolumeCmd {
         /// Maximum runs to print
         #[arg(long, default_value_t = 20)]
         max_runs: usize,
+    },
+}
+
+#[derive(Subcommand)]
+enum ScheduleCmd {
+    /// Add a scheduled task (prints the schtasks registration line; nothing is registered)
+    Add {
+        /// Human name
+        #[arg(long)]
+        name: String,
+        /// image | backup-files
+        #[arg(long, default_value_t = String::from("image"))]
+        kind: String,
+        /// Source directory
+        #[arg(long)]
+        source: PathBuf,
+        /// Chunk store dir (image) or repo dir (backup-files)
+        #[arg(long)]
+        target: PathBuf,
+        /// Env var holding the secret at run time (never the secret itself)
+        #[arg(long, default_value_t = String::new())]
+        password_env: String,
+        /// daily HH:MM | weekly Day HH:MM | once RFC3339
+        #[arg(long, default_value_t = String::from("daily"))]
+        every: String,
+        /// Day for weekly (Mon..Sun)
+        #[arg(long, default_value_t = String::new())]
+        day: String,
+        /// Time HH:MM for daily/weekly, or RFC3339 for once
+        #[arg(long, default_value_t = String::from("02:00"))]
+        at: String,
+    },
+    /// List scheduled tasks
+    List,
+    /// Remove a scheduled task
+    Rm {
+        /// Schedule id (sch-........)
+        #[arg(long)]
+        id: String,
+    },
+    /// Show (or execute) due tasks
+    RunDue {
+        /// Actually execute due tasks and mark them ran
+        #[arg(long, default_value_t = false)]
+        execute: bool,
     },
 }
 
@@ -465,6 +515,167 @@ fn image_forget(dir: &Path, store_dir: &Path, keep: usize, password_env: &str) -
     }
 }
 
+fn schedule_file() -> PathBuf {
+    if let Some(p) = std::env::var_os("LIFEBOAT_SCHEDULES") {
+        return PathBuf::from(p);
+    }
+    lifeboat_core::schedule::default_path().unwrap_or_else(|| PathBuf::from("schedules.json"))
+}
+
+// 8 CLI-parsed params; a struct would just move the arity into parsing.
+#[allow(clippy::too_many_arguments)]
+fn schedule_add(
+    name: &str,
+    kind: &str,
+    source: &std::path::Path,
+    target: &std::path::Path,
+    password_env: &str,
+    every: &str,
+    day: &str,
+    at: &str,
+) -> Value {
+    use lifeboat_core::schedule::{add, Recurrence};
+    let rec = match every.trim().to_lowercase().as_str() {
+        "daily" => Recurrence::Daily { at: at.to_string() },
+        "weekly" => Recurrence::Weekly {
+            day: day.to_string(),
+            at: at.to_string(),
+        },
+        "once" => Recurrence::Once { at: at.to_string() },
+        other => {
+            return json!({"error": std::format!("unknown schedule: {other} (daily|weekly|once)")})
+        }
+    };
+    match add(
+        &schedule_file(),
+        name,
+        kind,
+        &source.to_string_lossy(),
+        &target.to_string_lossy(),
+        password_env,
+        rec,
+    ) {
+        Ok(s) => {
+            let exe = std::env::current_exe()
+                .map(|p| p.to_string_lossy().to_string())
+                .unwrap_or_else(|_| "lifeboat-mcp".to_string());
+            json!({
+                "schedule": s,
+                "register_with_task_scheduler": lifeboat_core::schedule::schtasks_line(&exe, &s.id),
+            })
+        }
+        Err(e) => json!({"error": e.to_string()}),
+    }
+}
+
+fn schedule_list() -> Value {
+    match lifeboat_core::schedule::load(&schedule_file()) {
+        Ok(all) => json!({"schedules": all}),
+        Err(e) => json!({"error": e.to_string()}),
+    }
+}
+
+fn schedule_rm(id: &str) -> Value {
+    match lifeboat_core::schedule::remove(&schedule_file(), id) {
+        Ok(true) => json!({"removed": id}),
+        Ok(false) => json!({"error": std::format!("no such schedule: {id}")}),
+        Err(e) => json!({"error": e.to_string()}),
+    }
+}
+
+fn schedule_run_due(execute: bool) -> Value {
+    let path = schedule_file();
+    let now = chrono::Local::now();
+    let due = match lifeboat_core::schedule::due(&path, &now) {
+        Ok(d) => d,
+        Err(e) => return json!({"error": e.to_string()}),
+    };
+    if !execute {
+        return json!({
+            "due": due.iter().map(|s| serde_json::json!({
+                "id": s.id, "name": s.name, "kind": s.kind,
+                "would_run": describe_task(s),
+            })).collect::<Vec<_>>(),
+        });
+    }
+    let mut ran: Vec<serde_json::Value> = Vec::new();
+    for s in &due {
+        let outcome = execute_schedule(s);
+        let ok = outcome.get("error").is_none();
+        if ok {
+            let _ = lifeboat_core::schedule::mark_ran(&path, &s.id, &now.to_rfc3339());
+        }
+        ran.push(serde_json::json!({"id": s.id, "name": s.name, "result": outcome}));
+    }
+    json!({"ran": ran})
+}
+
+fn describe_task(s: &lifeboat_core::schedule::Schedule) -> String {
+    if s.kind == "backup-files" {
+        std::format!(
+            "lifeboat-mcp backup files --bundle {} --path {} --repo {} --password-env {}",
+            s.bundle,
+            s.source,
+            s.target,
+            s.password_env
+        )
+    } else {
+        std::format!(
+            "lifeboat-mcp image create --from {} --store {} --out <desc>.image.json --password-env {}",
+            s.source, s.target, s.password_env
+        )
+    }
+}
+
+fn execute_schedule(s: &lifeboat_core::schedule::Schedule) -> Value {
+    let when = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
+    if s.kind == "backup-files" {
+        if s.password_env.trim().is_empty() {
+            return json!({"error": "backup-files schedules need password_env (repos are encrypted)"});
+        }
+        let pw = match std::env::var(s.password_env.trim()) {
+            Ok(v) => v,
+            Err(_) => {
+                return json!({"error": std::format!("env {} not set; skipping {}", s.password_env, s.id)});
+            }
+        };
+        return backup_files(
+            &s.bundle,
+            &PathBuf::from(&s.source),
+            &PathBuf::from(&s.target),
+            &pw,
+        );
+    }
+    if s.kind == "image" {
+        let desc_name = std::format!("{}-{when}.image.json", s.id);
+        let desc = PathBuf::from(&s.target).join("..").join(&desc_name);
+        return image_create(
+            &PathBuf::from(&s.source),
+            &PathBuf::from(&s.target),
+            &desc,
+            &s.password_env,
+            "full",
+            None,
+        );
+    }
+    json!({"error": std::format!("unknown schedule kind: {}", s.kind)})
+}
+
+/// MCP safety: every state-changing tool needs explicit {"confirm": true}.
+fn need_confirm(args: &Value, tool: &str) -> Option<Value> {
+    let ok = args
+        .get("confirm")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    if ok {
+        None
+    } else {
+        Some(
+            json!({"error": std::format!("{tool} changes state: re-run with {{\"confirm\": true}}")}),
+        )
+    }
+}
+
 fn image_check(image_path: &Path, store_dir: &Path, password_env: &str) -> Value {
     let image = match read_image_file(image_path) {
         Ok(i) => i,
@@ -594,25 +805,60 @@ fn tools_list() -> Value {
             {"name": "volumes_list", "description": "Alias of volumes"},
             {"name": "images_list", "description": "Alias of images"},
             {"name": "backup_dry_run", "description": "Dry-run a rule bundle against a directory (writes nothing). Args: {bundle, path, max_files?}"},
-            {"name": "backup_files", "description": "Snapshot a directory into a rustic repo. Args: {bundle, path, repo, password_env}."},
+            {"name": "backup_files", "description": "Snapshot a directory into a rustic repo. Args: {bundle, path, repo, password_env, confirm}."},
             {"name": "repo_bundles", "description": "List shipped rule bundles."},
-            {"name": "repo_init", "description": "Init an encrypted repo. Args: {repo, password_env}."},
+            {"name": "repo_init", "description": "Init an encrypted repo. Args: {repo, password_env, confirm}."},
             {"name": "repo_snapshots", "description": "List snapshots. Args: {repo, password_env}."},
-            {"name": "repo_restore", "description": "Restore a snapshot into an empty dir. Args: {repo, snapshot, to, password_env}."},
+            {"name": "repo_restore", "description": "Restore a snapshot into an empty dir. Args: {repo, snapshot, to, password_env, confirm}."},
             {"name": "repo_check", "description": "Verify a repo. Args: {repo, password_env}."},
-            {"name": "repo_forget", "description": "Keep newest N snapshots. Args: {repo, keep_last?, password_env}."},
-            {"name": "image_create", "description": "Image a dir (full|incremental|differential + parent). Args: {from, store, out, password_env?, kind?, parent?}."},
-            {"name": "image_forget", "description": "Keep newest N descriptors + GC unreferenced chunks. Args: {dir, store, keep_last?, password_env?}."},
+            {"name": "repo_forget", "description": "Keep newest N snapshots. Args: {repo, keep_last?, password_env, confirm}."},
+            {"name": "image_create", "description": "Image a dir (full|incremental|differential + parent). Args: {from, store, out, password_env?, kind?, parent?, confirm}."},
+            {"name": "image_forget", "description": "Keep newest N descriptors + GC unreferenced chunks. Args: {dir, store, keep_last?, password_env?, confirm}."},
             {"name": "image_check", "description": "Re-hash every chunk. Args: {image, store, password_env?}."},
-            {"name": "image_from_volume", "description": "VSS-snapshot a drive and image used clusters (needs elevation). Args: {volume, store, out, allow_large?, password_env?}."},
-            {"name": "image_export", "description": "Export an image as mountable dynamic VHDX. Args: {image, store, out, allow_large?, password_env?}."},
-            {"name": "volume_snapshot", "description": "Create a VSS snapshot (proof only, deleted on exit; needs elevation). Args: {volume}."},
-            {"name": "volume_bitmap", "description": "List allocated cluster runs (needs elevation). Args: {volume, max_runs?}."}
+            {"name": "image_from_volume", "description": "VSS-snapshot a drive and image used clusters (needs elevation). Args: {volume, store, out, allow_large?, password_env?, confirm}."},
+            {"name": "image_export", "description": "Export an image as mountable dynamic VHDX. Args: {image, store, out, allow_large?, password_env?, confirm}."},
+            {"name": "volume_snapshot", "description": "Create a VSS snapshot (proof only, deleted on exit; needs elevation). Args: {volume, confirm}."},
+            {"name": "volume_bitmap", "description": "List allocated cluster runs (needs elevation). Args: {volume, max_runs?}."},
+            {"name": "schedule_add", "description": "Add a scheduled task (prints schtasks line, registers nothing). Args: {name, kind?, source, target, password_env?, every?, day?, at?, confirm}."},
+            {"name": "schedule_list", "description": "List scheduled tasks. Args: {}."},
+            {"name": "schedule_rm", "description": "Remove a scheduled task. Args: {id, confirm}."},
+            {"name": "schedule_run_due", "description": "Show due tasks, or with execute+confirm run them. Args: {execute?, confirm?}."},
         ]
     })
 }
 
 fn call_tool(name: &str, args: &Value) -> Value {
+    // Mutating tools require explicit {"confirm": true}. Read-only tools do not.
+    // (CLI callers are interactive and never gated.)
+    const NEEDS_CONFIRM: &[&str] = &[
+        "backup_files",
+        "backup.files",
+        "repo_init",
+        "repo.init",
+        "repo_restore",
+        "repo.restore",
+        "repo_forget",
+        "repo.forget",
+        "image_create",
+        "image.create",
+        "image_from_volume",
+        "image.from_volume",
+        "image_export",
+        "image.export",
+        "image_forget",
+        "image.forget",
+        "volume_snapshot",
+        "volume.snapshot",
+        "schedule_add",
+        "schedule.add",
+        "schedule_rm",
+        "schedule.rm",
+    ];
+    if NEEDS_CONFIRM.contains(&name) {
+        if let Some(e) = need_confirm(args, name) {
+            return e;
+        }
+    }
     match name {
         "backup_dry_run" | "backup.dry_run" => {
             let bundle = args
@@ -716,6 +962,30 @@ fn call_tool(name: &str, args: &Value) -> Value {
             &arg_str(args, "volume", "C:"),
             args.get("max_runs").and_then(|v| v.as_u64()).unwrap_or(20) as usize,
         ),
+        "schedule_add" | "schedule.add" => schedule_add(
+            &arg_str(args, "name", ""),
+            &arg_str(args, "kind", "image"),
+            &PathBuf::from(arg_str(args, "source", ".")),
+            &PathBuf::from(arg_str(args, "target", ".")),
+            &arg_str(args, "password_env", ""),
+            &arg_str(args, "every", "daily"),
+            &arg_str(args, "day", ""),
+            &arg_str(args, "at", "02:00"),
+        ),
+        "schedule_list" | "schedule.list" => schedule_list(),
+        "schedule_rm" | "schedule.rm" => schedule_rm(&arg_str(args, "id", "")),
+        "schedule_run_due" | "schedule.run_due" => {
+            let execute = args
+                .get("execute")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            if execute {
+                if let Some(e) = need_confirm(args, "schedule_run_due") {
+                    return e;
+                }
+            }
+            schedule_run_due(execute)
+        }
         "repo_bundles" | "repo.bundles" => repo_bundles(),
         _ => lifeboat_core::dispatch(name),
     }
@@ -881,6 +1151,30 @@ fn main() {
             VolumeCmd::Snapshot { volume } => print_json(&volume_snapshot(&volume)),
             VolumeCmd::Bitmap { volume, max_runs } => print_json(&volume_bitmap(&volume, max_runs)),
         },
+        Cmd::Schedule { cmd } => match cmd {
+            ScheduleCmd::Add {
+                name,
+                kind,
+                source,
+                target,
+                password_env,
+                every,
+                day,
+                at,
+            } => print_json(&schedule_add(
+                &name,
+                &kind,
+                &source,
+                &target,
+                &password_env,
+                &every,
+                &day,
+                &at,
+            )),
+            ScheduleCmd::List => print_json(&schedule_list()),
+            ScheduleCmd::Rm { id } => print_json(&schedule_rm(&id)),
+            ScheduleCmd::RunDue { execute } => print_json(&schedule_run_due(execute)),
+        },
         Cmd::Mcp => run_mcp_stdio(),
     }
 }
@@ -889,6 +1183,8 @@ fn main() {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[test]
     fn tools_list_has_backup_tools() {
@@ -1094,6 +1390,7 @@ mod tests {
 
     #[test]
     fn encrypted_image_round_trip_cli() {
+        let _env = ENV_LOCK.lock().unwrap();
         std::env::set_var("LIFEBOAT_TEST_PW", "cli-test-pw");
         let base = std::env::temp_dir().join("lifeboat-mcp-enc");
         let _ = std::fs::remove_dir_all(&base);
@@ -1123,5 +1420,93 @@ mod tests {
         std::env::remove_var("LIFEBOAT_TEST_PW");
         std::env::remove_var("LIFEBOAT_TEST_PW_WRONG");
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn mutating_tools_require_confirm() {
+        let _env = ENV_LOCK.lock().unwrap();
+        let no_confirm = serde_json::json!({});
+        for tool in [
+            "backup_files",
+            "repo_init",
+            "repo_restore",
+            "repo_forget",
+            "image_create",
+            "image_from_volume",
+            "image_export",
+            "image_forget",
+            "volume_snapshot",
+            "schedule_add",
+            "schedule_rm",
+        ] {
+            let r = call_tool(tool, &no_confirm);
+            assert!(
+                r.get("error")
+                    .and_then(|e| e.as_str())
+                    .unwrap_or("")
+                    .contains("confirm"),
+                "{tool}: {r}"
+            );
+        }
+        // Read-only tools are ungated.
+        assert!(call_tool("repo_bundles", &no_confirm)
+            .get("error")
+            .is_none());
+        assert!(call_tool("schedule_list", &no_confirm)
+            .get("error")
+            .is_none());
+        let dry = call_tool("schedule_run_due", &serde_json::json!({}));
+        assert!(dry.get("due").is_some() || dry.get("error").is_some());
+        // execute=true without confirm is refused before touching anything.
+        let r = call_tool("schedule_run_due", &serde_json::json!({"execute": true}));
+        assert!(
+            r.get("error")
+                .map(|e| e.to_string())
+                .unwrap_or_default()
+                .contains("confirm"),
+            "{r}"
+        );
+    }
+
+    #[test]
+    fn schedule_round_trip_isolated() {
+        let _env = ENV_LOCK.lock().unwrap();
+        let f = std::env::temp_dir().join("lifeboat-mcp-sched.json");
+        let _ = std::fs::remove_file(&f);
+        std::env::set_var("LIFEBOAT_SCHEDULES", &f);
+        let v = schedule_add(
+            "night",
+            "image",
+            &PathBuf::from("D:/src"),
+            &PathBuf::from("D:/store"),
+            "",
+            "daily",
+            "",
+            "02:00",
+        );
+        assert!(v.get("schedule").is_some(), "{v}");
+        assert!(v.get("register_with_task_scheduler").is_some(), "{v}");
+        let l = schedule_list();
+        assert_eq!(
+            l.get("schedules")
+                .and_then(|s| s.as_array())
+                .map(|a| a.len()),
+            Some(1)
+        );
+        let id = v
+            .get("schedule")
+            .and_then(|s| s.get("id"))
+            .and_then(|i| i.as_str())
+            .unwrap()
+            .to_string();
+        let r = schedule_rm("sch-does-not-exist");
+        assert!(r.get("error").is_some());
+        let r2 = schedule_rm(&id);
+        assert_eq!(
+            r2.get("removed").and_then(|x| x.as_str()),
+            Some(id.as_str())
+        );
+        std::env::remove_var("LIFEBOAT_SCHEDULES");
+        let _ = std::fs::remove_file(&f);
     }
 }
