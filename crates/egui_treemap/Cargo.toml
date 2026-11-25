@@ -1,0 +1,20 @@
+[package]
+name = "egui_treemap"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Generic squarified cushion treemap widget for egui (fleet-shared, no domain deps)"
+
+[lib]
+name = "egui_treemap"
+path = "src/lib.rs"
+
+[[example]]
+name = "layout_print"
+path = "examples/layout_print.rs"
+
+[dependencies]
+egui.workspace = true
+
+[lints]
+workspace = true
