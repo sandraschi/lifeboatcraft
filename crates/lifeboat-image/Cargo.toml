@@ -8,6 +8,8 @@ license.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 lifeboat-core = { path = "../lifeboat-core" }
+zstd = "0.13"
+blake3 = "1.8"
 
 [lints]
 workspace = true

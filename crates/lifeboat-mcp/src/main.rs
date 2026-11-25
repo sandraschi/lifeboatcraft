@@ -50,6 +50,11 @@ enum Cmd {
         #[command(subcommand)]
         cmd: RepoCmd,
     },
+    /// Image commands (Tier 1 chunk 6: own chunked format, live store)
+    Image {
+        #[command(subcommand)]
+        cmd: ImageCmd,
+    },
     /// MCP stdio server (MCP 2024-11-05, stdout = pure JSON-RPC)
     Mcp,
 }
@@ -82,6 +87,31 @@ enum BackupCmd {
         /// Env var holding the repository password (never passed on the CLI)
         #[arg(long)]
         password_env: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum ImageCmd {
+    /// Image a directory tree into a chunk store; write the descriptor JSON
+    Create {
+        /// Directory to image
+        #[arg(long)]
+        from: PathBuf,
+        /// Chunk store directory (created)
+        #[arg(long)]
+        store: PathBuf,
+        /// Output descriptor path (*.image.json)
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// Re-hash every chunk of an image descriptor
+    Check {
+        /// Image descriptor JSON
+        #[arg(long)]
+        image: PathBuf,
+        /// Chunk store directory
+        #[arg(long)]
+        store: PathBuf,
     },
 }
 
@@ -252,6 +282,49 @@ fn repo_forget(repo: &Path, password: &str, keep: usize) -> Value {
     }
 }
 
+fn read_image_file(path: &Path) -> Result<lifeboat_image::ImageFile, String> {
+    let text =
+        std::fs::read_to_string(path).map_err(|e| std::format!("read image descriptor: {e}"))?;
+    serde_json::from_str(&text).map_err(|e| std::format!("parse image descriptor: {e}"))
+}
+
+fn image_create(from: &Path, store_dir: &Path, out: &Path) -> Value {
+    let store = match lifeboat_image::store::FileStore::open(store_dir) {
+        Ok(s) => s,
+        Err(e) => return json!({"error": e.to_string()}),
+    };
+    match lifeboat_image::create_image_from_dir(from, &store, lifeboat_image::ImageKind::Full, None)
+    {
+        Ok(image) => {
+            let text = serde_json::to_string_pretty(&image).unwrap_or_else(|_| "{}".to_string());
+            match std::fs::write(out, &text) {
+                Ok(()) => json!({
+                    "image": image.header,
+                    "chunks": image.chunks.len(),
+                    "descriptor": out.to_string_lossy(),
+                }),
+                Err(e) => json!({"error": std::format!("write descriptor: {e}")}),
+            }
+        }
+        Err(e) => json!({"error": e.to_string()}),
+    }
+}
+
+fn image_check(image_path: &Path, store_dir: &Path) -> Value {
+    let image = match read_image_file(image_path) {
+        Ok(i) => i,
+        Err(e) => return json!({"error": e}),
+    };
+    let store = match lifeboat_image::store::FileStore::open(store_dir) {
+        Ok(s) => s,
+        Err(e) => return json!({"error": e.to_string()}),
+    };
+    match lifeboat_image::verify_image(&image, &store) {
+        Ok(bytes) => json!({"ok": true, "bytes_verified": bytes, "chunks": image.chunks.len()}),
+        Err(e) => json!({"error": e.to_string()}),
+    }
+}
+
 fn repo_bundles() -> Value {
     let bundles: Vec<Value> = lifeboat_repo::shipped_bundles()
         .iter()
@@ -283,7 +356,9 @@ fn tools_list() -> Value {
             {"name": "repo_snapshots", "description": "List snapshots. Args: {repo, password_env}."},
             {"name": "repo_restore", "description": "Restore a snapshot into an empty dir. Args: {repo, snapshot, to, password_env}."},
             {"name": "repo_check", "description": "Verify a repo. Args: {repo, password_env}."},
-            {"name": "repo_forget", "description": "Keep newest N snapshots. Args: {repo, keep_last?, password_env}."}
+            {"name": "repo_forget", "description": "Keep newest N snapshots. Args: {repo, keep_last?, password_env}."},
+            {"name": "image_create", "description": "Image a directory into a chunk store. Args: {from, store, out}."},
+            {"name": "image_check", "description": "Re-hash every chunk of an image. Args: {image, store}."}
         ]
     })
 }
@@ -347,6 +422,15 @@ fn call_tool(name: &str, args: &Value) -> Value {
             ),
             Err(e) => e,
         },
+        "image_create" | "image.create" => image_create(
+            &PathBuf::from(arg_str(args, "from", ".")),
+            &PathBuf::from(arg_str(args, "store", ".")),
+            &PathBuf::from(arg_str(args, "out", "image.json")),
+        ),
+        "image_check" | "image.check" => image_check(
+            &PathBuf::from(arg_str(args, "image", ".")),
+            &PathBuf::from(arg_str(args, "store", ".")),
+        ),
         "repo_bundles" | "repo.bundles" => repo_bundles(),
         _ => lifeboat_core::dispatch(name),
     }
@@ -454,6 +538,10 @@ fn main() {
                 Err(e) => print_json(&e),
             },
         },
+        Cmd::Image { cmd } => match cmd {
+            ImageCmd::Create { from, store, out } => print_json(&image_create(&from, &store, &out)),
+            ImageCmd::Check { image, store } => print_json(&image_check(&image, &store)),
+        },
         Cmd::Mcp => run_mcp_stdio(),
     }
 }
@@ -545,8 +633,39 @@ mod tests {
             "repo_restore",
             "repo_check",
             "repo_forget",
+            "image_create",
+            "image_check",
         ] {
             assert!(names.contains(&want), "{names:?}");
         }
+    }
+
+    #[test]
+    fn image_create_and_check_round_trip() {
+        let base = std::env::temp_dir().join("lifeboat-mcp-image");
+        let _ = std::fs::remove_dir_all(&base);
+        let from = base.join("src");
+        std::fs::create_dir_all(&from).unwrap();
+        std::fs::write(from.join("a.txt"), "image me").unwrap();
+        let store = base.join("store");
+        let out = base.join("test.image.json");
+        let v = image_create(&from, &store, &out);
+        assert!(v.get("error").is_none(), "{v}");
+        assert!(out.exists());
+        let c = image_check(&out, &store);
+        assert_eq!(c.get("ok").and_then(|o| o.as_bool()), Some(true), "{c}");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn image_create_refuses_missing_source() {
+        let base = std::env::temp_dir().join("lifeboat-mcp-image-missing");
+        let v = image_create(
+            &base.join("nope"),
+            &base.join("store"),
+            &base.join("out.json"),
+        );
+        assert!(v.get("error").is_some());
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
