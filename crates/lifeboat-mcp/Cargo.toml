@@ -1,0 +1,18 @@
+[package]
+name = "lifeboat-mcp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "lifeboat-mcp"
+path = "src/main.rs"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+clap.workspace = true
+lifeboat-core = { path = "../lifeboat-core" }
+
+[lints]
+workspace = true
