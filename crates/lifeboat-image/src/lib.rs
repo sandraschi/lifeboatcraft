@@ -4,6 +4,7 @@
 //! are live; AES-256-GCM lands in Tier 2. Block sources (VSS) land in chunk 7;
 //! this chunk proves the format on real bytes via directory trees.
 
+pub mod retention;
 pub mod store;
 
 use serde::{Deserialize, Serialize};

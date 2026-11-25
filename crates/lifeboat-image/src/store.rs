@@ -83,6 +83,10 @@ impl FileStore {
         self.key.is_some()
     }
 
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
     pub fn open(dir: &Path) -> Result<FileStore, StoreError> {
         if dir.to_string_lossy().len() > 512 {
             return Err(StoreError::HostileInput(
