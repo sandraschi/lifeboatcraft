@@ -1,7 +1,10 @@
-#![forbid(unsafe_code)]
-//! lifeboat-win: VSS snapshots, volume bitmap, raw disk I/O (Tier 0: guards only).
-//! Real VSS/COM work lands in Tier 1/2. This crate owns the safety gates so no
-//! later tier can accidentally target the running system disk.
+#![deny(unsafe_op_in_unsafe_fn)]
+//! lifeboat-win: VSS snapshots, volume bitmap, raw disk I/O.
+//!
+//! Exception to the workspace `#![forbid(unsafe_code)]` rule (documented per
+//! AGENTS.md): Windows COM/FFI cannot be expressed in safe Rust. All `unsafe`
+//! is confined to this crate (`vss` for COM, `volume` for raw handles) with
+//! per-item SAFETY comments; every fallible op returns Result, never panics.
 
 use serde::{Deserialize, Serialize};
 
@@ -15,6 +18,9 @@ pub enum WinError {
     HostileInput(String),
     RunningDiskGuard(String),
     NotImplemented(String),
+    Com(String),
+    AccessDenied,
+    Io(String),
 }
 
 impl std::fmt::Display for WinError {
@@ -23,8 +29,39 @@ impl std::fmt::Display for WinError {
             WinError::HostileInput(m) => write!(f, "hostile input: {m}"),
             WinError::RunningDiskGuard(m) => write!(f, "running-disk guard: {m}"),
             WinError::NotImplemented(m) => write!(f, "not_implemented: {m}"),
+            WinError::Com(m) => write!(f, "windows/com: {m}"),
+            WinError::AccessDenied => {
+                write!(f, "access denied: needs elevation (run as admin); VSS snapshots and raw volume reads require backup privilege")
+            }
+            WinError::Io(m) => write!(f, "io: {m}"),
         }
     }
+}
+
+/// Map an HRESULT to WinError (E_ACCESSDENIED becomes AccessDenied).
+pub fn hr_to_err(op: &str, hr: i32) -> WinError {
+    if hr == vss::E_ACCESSDENIED {
+        WinError::AccessDenied
+    } else {
+        WinError::Com(std::format!("{op} failed: HRESULT 0x{hr:08X}"))
+    }
+}
+
+pub mod volume;
+pub mod vss;
+
+pub use volume::{
+    cluster_bytes, image_volume, normalize_volume, used_runs, MAX_IMAGE_BYTES_DEFAULT,
+};
+pub use vss::{VssClient, VssSnapshot, E_ACCESSDENIED};
+
+/// Create a non-persistent VSS snapshot and return its device object.
+/// The snapshot is deleted when the underlying guard drops (end of this call).
+pub fn vss_snapshot(volume: &str) -> Result<String, WinError> {
+    let root = volume::normalize_volume(volume)?;
+    let client = unsafe { vss::VssClient::new()? };
+    let snap = unsafe { client.snapshot_volume(&root)? };
+    Ok(snap.device_object().to_string())
 }
 
 pub fn parse_disk_id(raw: &str) -> Result<DiskId, WinError> {
