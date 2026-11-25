@@ -2,6 +2,8 @@
 //! lifeboat-core: command bus, jobs, plans, policies, audit (Tier 0 scaffold).
 //! PRD section 8. Build rule (PRD 13): this crate MUST NOT depend on lifeboat-app.
 
+pub mod schedule;
+
 use serde::{Deserialize, Serialize};
 
 pub const CMD_STATUS: &str = "status";
