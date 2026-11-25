@@ -1,0 +1,12 @@
+target/
+dist/
+*.exe
+*.pdb
+*.mcpb
+*.bak
+*.bak.*
+.env
+data/
+*.sqlite3
+*.db*
+coverage/

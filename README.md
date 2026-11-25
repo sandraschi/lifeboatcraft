@@ -1,0 +1,38 @@
+# LifeboatCraft
+
+> DISCLAIMER - READ FIRST. This project is not for piracy. It contains no and will accept
+> no features, advice or examples for: obtaining copyrighted works from unauthorised sources,
+> automating such downloads, breaking DRM, or scraping grey metadata. For LifeboatCraft
+> additionally: it backs up machines the user owns or administers. No covert or silent copying
+> of other people's data, no hidden operation, no exfiltration features.
+
+Clean-room, pure-Rust Hasleo Backup Suite-class imaging tool: VSS live backup, disk/partition/file
+images with incremental/differential chains, encryption, clone, universal restore, locally built
+WinRE rescue media, plus dedup file repos (rustic), VHDX export, and Hyper-V restore-and-boot proofs.
+
+- **Status:** Tier 0 scaffold (2026-11-25). Spec: `mcp-central-docs/projects/lifeboatcraft/PRD.md`.
+- **Planned repo:** `D:\Dev\repos\lifeboatcraft`, GitHub `sandraschi/lifeboatcraft` (private until beta).
+- **Family:** ArtCraft-standard pure-Rust craft app.
+
+## Feature matrix
+
+| Feature | Status | Notes |
+|---|---|---|
+| status/disks/volumes/images via command bus | Implemented (Tier 0 shapes, disks/volumes/images marked planned) | lifeboat-core dispatch, CLI + MCP share path |
+| VSS snapshots, used-block imaging | Planned | Tier 1, lifeboat-win |
+| Own image format (zstd, BLAKE3, AES-256-GCM) | Planned (types only) | docs/IMAGE_FORMAT.md, Tier 1 codecs |
+| check, VHDX export + mount | Planned | Tier 1 |
+| Incremental/differential, encryption, schedules, retention | Planned | Tier 2 |
+| Rescue media from WinRE, restore, boot repair, Hyper-V gate | Planned | Tier 3 |
+| Clone/delta, MBR/GPT, resize, universal restore | Planned | Tier 4 |
+| Dedup file repos (rustic), NAS/cloud, MagpieCraft link | Planned | Tier 5 |
+| BitLocker, ARM64, small-disk restore, server polish | Planned | Tier 6 |
+| Skins/appearance, Help Center, chat, LLM, Settings | Planned (skeleton Tier 0, full Tier 1-2) | PRD sec 14 |
+
+## Layout
+
+Pure-Rust workspace: `lifeboat-core`, `lifeboat-image`, `lifeboat-win`, `lifeboat-vhdx`,
+`lifeboat-repo`, `lifeboat-rescue`, `lifeboat-store`, `lifeboat-mcp` (CLI + MCP stdio),
+`lifeboat-app` (Tier 0 placeholder, egui in Tier 1).
+
+Build rule: core/image/win/repo never depend on app (checked in CI).
