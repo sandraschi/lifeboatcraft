@@ -1,10 +1,11 @@
 # HANDOVER - lifeboatcraft
 
-- Status: Tier 1 chunks 0-7 done (2026-11-25). Tree green, 78 tests.
-- Exit evidence: engine tests green incl. live-skip guards; CLI/MCP probes green;
-  VSS path verified to the privilege boundary (E_ACCESSDENIED mapped, clean skip).
-- Next: elevated on Goliath: `volume snapshot --volume <data drive>`,
-  `image from-volume` on a small test volume, verify + restic check.
+- Status: Tier 1 chunks 0-8 done (2026-11-25). Tree green, 82 tests.
+- Exit evidence: engine tests green incl. live-skip guards; CLI/MCP/GUI probes green;
+  VSS path verified to privilege boundary; VHDX output parsed by Windows Get-DiskImage
+  (BlockSize 1MiB, dynamic, 8 MiB virtual). Mount + live snapshot need elevation.
+- Next: elevated on Goliath: `volume snapshot`, `image from-volume` on a test volume,
+  mount an exported VHDX, verify + restic check.
   Then Tier 2 (system image, incrementals, encryption, schedules, retention).
 - Claim: released by this handover (Tier 1 chunks done).
 

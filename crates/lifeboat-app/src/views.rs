@@ -183,15 +183,29 @@ fn show_repos(app: &mut LifeboatApp, ui: &mut egui::Ui) {
 
 fn show_images(app: &mut LifeboatApp, ui: &mut egui::Ui) {
     ui.heading("Images");
-    ui.weak("No images in the catalogue (Tier 2: lifeboat-store). VSS data-volume imaging, incrementals, encryption, check, VHDX export and the Hyper-V restore-and-boot gate land in Tier 1-3.");
+    ui.weak(
+        "Catalogue lands in Tier 2 (lifeboat-store). Verify and export work file-by-file today.",
+    );
+    ui.horizontal(|ui| {
+        ui.label("Descriptor:");
+        ui.text_edit_singleline(&mut app.image_path);
+        ui.label("Store:");
+        ui.text_edit_singleline(&mut app.image_store);
+    });
     ui.horizontal(|ui| {
         if ui.button("List images").clicked() {
             app.tool_result("images");
         }
-        if ui.button("Check image (Tier 2)").clicked() {
-            app.log("check image: planned Tier 2, refused (not faked).");
+        if ui.button("Verify").clicked() {
+            app.verify_image_ui();
+        }
+        if ui.button("Export VHDX").clicked() {
+            app.export_vhdx_ui(false);
         }
     });
+    if let Some(r) = app.image_result.clone() {
+        ui.monospace(r);
+    }
 }
 
 fn show_settings(app: &mut LifeboatApp, ui: &mut egui::Ui) {

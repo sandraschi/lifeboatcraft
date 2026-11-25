@@ -2711,7 +2711,9 @@ dependencies = [
  "egui",
  "egui_treemap",
  "lifeboat-core",
+ "lifeboat-image",
  "lifeboat-repo",
+ "lifeboat-vhdx",
  "reqwest 0.12.28",
  "serde",
  "serde_json",
@@ -2746,6 +2748,7 @@ dependencies = [
  "lifeboat-core",
  "lifeboat-image",
  "lifeboat-repo",
+ "lifeboat-vhdx",
  "lifeboat-win",
  "serde",
  "serde_json",
@@ -2784,8 +2787,10 @@ dependencies = [
 name = "lifeboat-vhdx"
 version = "0.1.0"
 dependencies = [
+ "lifeboat-image",
  "serde",
  "serde_json",
+ "uuid",
 ]
 
 [[package]]

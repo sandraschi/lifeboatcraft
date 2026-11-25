@@ -1,6 +1,10 @@
 # Changelog
 
-## 2026-11-25 - Tier 1 chunks 1-7 (file repos, treemap, workstation, image store, VSS)
+## 2026-11-25 - Tier 1 chunks 8-9 (VHDX export, GUI verify/export)
+- VHDX writer verified against real Windows images (Docker ext4.vhdx, swap.vhdx):
+  plain CRC-32C, 32-byte metadata entries at +0x20, real item GUIDs.
+- `image export` CLI/MCP/GUI; Windows Get-DiskImage parses output (BlockSize 1MiB,
+  dynamic); mount itself needs elevation (same gate as VSS).
 - Chunk 1: rule engine, bundles, gitignore honoring, farm dry-run. Chunk 2: CLI+MCP backup dry-run.
 - Chunk 3: egui_treemap crate (squarified + cushion). Chunk 4: egui workstation (skins, Help, chat, LLM, Settings).
 - Chunk 5: rustic file repos init/snapshot/list/restore/check/forget. Chunk 6: chunk store + image create/verify.
