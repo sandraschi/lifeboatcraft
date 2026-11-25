@@ -28,7 +28,7 @@ WinRE rescue media, plus dedup file repos (rustic), VHDX export, and Hyper-V res
 | Incremental/differential, encryption, schedules, retention | Planned | Tier 2 |
 | Rescue media from WinRE, restore, boot repair, Hyper-V gate | Planned | Tier 3 |
 | Clone/delta, MBR/GPT, resize, universal restore | Planned | Tier 4 |
-| Dedup file repos (rustic), NAS/cloud, MagpieCraft link | Planned | Tier 5 |
+| Dedup file repos (rustic), NAS/cloud, MagpieCraft link | Partial: init/snapshot/list/restore/check/forget live on local disks (Tier 1); NAS/cloud + MagpieCraft link Tier 5 |
 | BitLocker, ARM64, small-disk restore, server polish | Planned | Tier 6 |
 | Skins/appearance, Help Center, chat, LLM, Settings | Planned (skeleton Tier 0, full Tier 1-2) | PRD sec 14 |
 
