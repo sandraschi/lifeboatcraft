@@ -124,6 +124,21 @@ enum ImageCmd {
         #[arg(long, default_value_t = false)]
         allow_large: bool,
     },
+    /// Export an image descriptor as a mountable dynamic VHDX
+    Export {
+        /// Image descriptor JSON
+        #[arg(long)]
+        image: PathBuf,
+        /// Chunk store directory
+        #[arg(long)]
+        store: PathBuf,
+        /// Output path (*.vhdx)
+        #[arg(long)]
+        out: PathBuf,
+        /// Allow virtual disks larger than 32 GiB
+        #[arg(long, default_value_t = false)]
+        allow_large: bool,
+    },
     /// Re-hash every chunk of an image descriptor
     Check {
         /// Image descriptor JSON
@@ -395,11 +410,16 @@ fn image_from_volume(volume: &str, store_dir: &Path, out: &Path, allow_large: bo
         Ok(s) => s,
         Err(e) => return json!({"error": e.to_string()}),
     };
+    let max = if allow_large {
+        u64::MAX
+    } else {
+        lifeboat_win::MAX_IMAGE_BYTES_DEFAULT
+    };
     match lifeboat_win::image_volume(
         volume,
         &store,
         lifeboat_image::ImageKind::Full,
-        lifeboat_win::MAX_IMAGE_BYTES_DEFAULT,
+        max,
         allow_large,
     ) {
         Ok(image) => {
@@ -413,6 +433,26 @@ fn image_from_volume(volume: &str, store_dir: &Path, out: &Path, allow_large: bo
                 Err(e) => json!({"error": std::format!("write descriptor: {e}")}),
             }
         }
+        Err(e) => json!({"error": e.to_string()}),
+    }
+}
+
+fn image_export(image_path: &Path, store_dir: &Path, out: &Path, allow_large: bool) -> Value {
+    let image = match read_image_file(image_path) {
+        Ok(i) => i,
+        Err(e) => return json!({"error": e}),
+    };
+    let store = match lifeboat_image::store::FileStore::open(store_dir) {
+        Ok(s) => s,
+        Err(e) => return json!({"error": e.to_string()}),
+    };
+    let max = if allow_large {
+        u64::MAX
+    } else {
+        lifeboat_vhdx::EXPORT_SIZE_CAP_DEFAULT
+    };
+    match lifeboat_vhdx::export_image(&image, &store, out, max) {
+        Ok(stats) => json!({"exported": stats}),
         Err(e) => json!({"error": e.to_string()}),
     }
 }
@@ -452,6 +492,7 @@ fn tools_list() -> Value {
             {"name": "image_create", "description": "Image a directory into a chunk store. Args: {from, store, out}."},
             {"name": "image_check", "description": "Re-hash every chunk of an image. Args: {image, store}."},
             {"name": "image_from_volume", "description": "VSS-snapshot a drive and image used clusters (needs elevation). Args: {volume, store, out, allow_large?}."},
+            {"name": "image_export", "description": "Export an image as mountable dynamic VHDX. Args: {image, store, out, allow_large?}."},
             {"name": "volume_snapshot", "description": "Create a VSS snapshot (proof only, deleted on exit; needs elevation). Args: {volume}."},
             {"name": "volume_bitmap", "description": "List allocated cluster runs (needs elevation). Args: {volume, max_runs?}."}
         ]
@@ -530,6 +571,14 @@ fn call_tool(name: &str, args: &Value) -> Value {
             &arg_str(args, "volume", "C:"),
             &PathBuf::from(arg_str(args, "store", ".")),
             &PathBuf::from(arg_str(args, "out", "volume.image.json")),
+            args.get("allow_large")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
+        ),
+        "image_export" | "image.export" => image_export(
+            &PathBuf::from(arg_str(args, "image", ".")),
+            &PathBuf::from(arg_str(args, "store", ".")),
+            &PathBuf::from(arg_str(args, "out", "export.vhdx")),
             args.get("allow_large")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false),
@@ -655,6 +704,12 @@ fn main() {
                 out,
                 allow_large,
             } => print_json(&image_from_volume(&volume, &store, &out, allow_large)),
+            ImageCmd::Export {
+                image,
+                store,
+                out,
+                allow_large,
+            } => print_json(&image_export(&image, &store, &out, allow_large)),
         },
         Cmd::Volume { cmd } => match cmd {
             VolumeCmd::Snapshot { volume } => print_json(&volume_snapshot(&volume)),
@@ -754,6 +809,7 @@ mod tests {
             "image_create",
             "image_check",
             "image_from_volume",
+            "image_export",
             "volume_snapshot",
             "volume_bitmap",
         ] {
@@ -807,6 +863,24 @@ mod tests {
             &base.join("out.json"),
         );
         assert!(v.get("error").is_some());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn image_export_round_trip() {
+        let base = std::env::temp_dir().join("lifeboat-mcp-export");
+        let _ = std::fs::remove_dir_all(&base);
+        let from = base.join("src");
+        std::fs::create_dir_all(&from).unwrap();
+        std::fs::write(from.join("a.txt"), "export me").unwrap();
+        let store = base.join("store");
+        let desc = base.join("img.json");
+        let v = image_create(&from, &store, &desc);
+        assert!(v.get("error").is_none(), "{v}");
+        let out = base.join("img.vhdx");
+        let e = image_export(&desc, &store, &out, false);
+        assert!(e.get("exported").is_some(), "{e}");
+        assert!(out.exists());
         let _ = std::fs::remove_dir_all(&base);
     }
 }

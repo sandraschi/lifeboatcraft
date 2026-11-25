@@ -15,6 +15,7 @@ clap.workspace = true
 lifeboat-core = { path = "../lifeboat-core" }
 lifeboat-repo = { path = "../lifeboat-repo" }
 lifeboat-image = { path = "../lifeboat-image" }
+lifeboat-vhdx = { path = "../lifeboat-vhdx" }
 lifeboat-win = { path = "../lifeboat-win" }
 
 [lints]

@@ -7,6 +7,8 @@ license.workspace = true
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
+uuid.workspace = true
+lifeboat-image = { path = "../lifeboat-image" }
 
 [lints]
 workspace = true
