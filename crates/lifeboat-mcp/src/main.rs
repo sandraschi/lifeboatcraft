@@ -68,12 +68,81 @@ enum BackupCmd {
         #[arg(long, default_value_t = 5000)]
         max_files: usize,
     },
+    /// Snapshot a directory into a rustic file repository (Tier 1 live)
+    Files {
+        /// Bundle name recorded on the snapshot (selection enforced Tier 5)
+        #[arg(long, default_value_t = String::from("dev-repo-farm"))]
+        bundle: String,
+        /// Directory to snapshot (must exist)
+        #[arg(long)]
+        path: PathBuf,
+        /// Repository directory (created by `repo init`)
+        #[arg(long)]
+        repo: PathBuf,
+        /// Env var holding the repository password (never passed on the CLI)
+        #[arg(long)]
+        password_env: String,
+    },
 }
 
 #[derive(Subcommand)]
 enum RepoCmd {
     /// List shipped rule bundles
     Bundles,
+    /// Initialize a new encrypted repository
+    Init {
+        /// Repository directory to create
+        #[arg(long)]
+        repo: PathBuf,
+        /// Env var holding the repository password
+        #[arg(long)]
+        password_env: String,
+    },
+    /// List snapshots in a repository
+    Snapshots {
+        /// Repository directory
+        #[arg(long)]
+        repo: PathBuf,
+        /// Env var holding the repository password
+        #[arg(long)]
+        password_env: String,
+    },
+    /// Restore a snapshot into a directory (must not exist or be empty)
+    Restore {
+        /// Repository directory
+        #[arg(long)]
+        repo: PathBuf,
+        /// Snapshot id ("latest" accepted)
+        #[arg(long)]
+        snapshot: String,
+        /// Destination directory (created; must be empty if it exists)
+        #[arg(long)]
+        to: PathBuf,
+        /// Env var holding the repository password
+        #[arg(long)]
+        password_env: String,
+    },
+    /// Verify repository integrity
+    Check {
+        /// Repository directory
+        #[arg(long)]
+        repo: PathBuf,
+        /// Env var holding the repository password
+        #[arg(long)]
+        password_env: String,
+    },
+    /// Delete all but the newest N snapshots
+    Forget {
+        /// Repository directory
+        #[arg(long)]
+        repo: PathBuf,
+        /// Snapshots to keep (1..=10000)
+        #[arg(long, default_value_t = 5)]
+        keep_last: usize,
+        /// Env var holding the repository password
+        #[arg(long)]
+        password_env: String,
+    },
 }
 
 fn print_json(v: &Value) {
@@ -114,6 +183,75 @@ fn backup_dry_run(bundle: &str, path: &Path, max_files: usize) -> Value {
     }
 }
 
+fn read_password(env_name: &str) -> Result<String, Value> {
+    if env_name.trim().is_empty() || env_name.len() > 128 {
+        return Err(json!({"error": "password_env must name an env var (1..=128 chars)"}));
+    }
+    std::env::var(env_name.trim()).map_err(|_| {
+        json!({"error": std::format!("env var {env_name} is not set; refusing to use an empty password")})
+    })
+}
+
+fn arg_str(args: &Value, key: &str, fallback: &str) -> String {
+    args.get(key)
+        .and_then(|v| v.as_str())
+        .unwrap_or(fallback)
+        .to_string()
+}
+
+fn backup_files(bundle: &str, path: &Path, repo: &Path, password: &str) -> Value {
+    if lifeboat_repo::bundle_by_name(bundle).is_none() {
+        let known: Vec<String> = lifeboat_repo::shipped_bundles()
+            .iter()
+            .map(|x| x.name.clone())
+            .collect();
+        return json!({"error": std::format!("unknown bundle: {bundle}"), "known": known});
+    }
+    match lifeboat_repo::filerepo::snapshot(repo, password, path) {
+        Ok(info) => json!({
+            "snapshot": info,
+            "bundle": bundle,
+            "note": "Full-directory snapshot. Bundle recorded on the snapshot; bundle-selected (partial) snapshots land in Tier 5.",
+        }),
+        Err(e) => json!({"error": e.to_string()}),
+    }
+}
+
+fn repo_init(repo: &Path, password: &str) -> Value {
+    match lifeboat_repo::filerepo::init_repo(repo, password) {
+        Ok(()) => json!({"ok": true, "repo": repo.to_string_lossy()}),
+        Err(e) => json!({"error": e.to_string()}),
+    }
+}
+
+fn repo_snapshots(repo: &Path, password: &str) -> Value {
+    match lifeboat_repo::filerepo::list_snapshots(repo, password) {
+        Ok(snaps) => json!({"snapshots": snaps}),
+        Err(e) => json!({"error": e.to_string()}),
+    }
+}
+
+fn repo_restore(repo: &Path, password: &str, snap: &str, to: &Path) -> Value {
+    match lifeboat_repo::filerepo::restore_snapshot(repo, password, snap, to) {
+        Ok(report) => json!({"restored": report}),
+        Err(e) => json!({"error": e.to_string()}),
+    }
+}
+
+fn repo_check(repo: &Path, password: &str) -> Value {
+    match lifeboat_repo::filerepo::check_repo(repo, password) {
+        Ok(summary) => json!({"check": summary}),
+        Err(e) => json!({"error": e.to_string()}),
+    }
+}
+
+fn repo_forget(repo: &Path, password: &str, keep: usize) -> Value {
+    match lifeboat_repo::filerepo::forget_keep_last(repo, password, keep) {
+        Ok(report) => json!({"forget": report}),
+        Err(e) => json!({"error": e.to_string()}),
+    }
+}
+
 fn repo_bundles() -> Value {
     let bundles: Vec<Value> = lifeboat_repo::shipped_bundles()
         .iter()
@@ -139,7 +277,13 @@ fn tools_list() -> Value {
             {"name": "volumes_list", "description": "Alias of volumes"},
             {"name": "images_list", "description": "Alias of images"},
             {"name": "backup_dry_run", "description": "Dry-run a rule bundle against a directory (writes nothing). Args: {bundle, path, max_files?}"},
-            {"name": "repo_bundles", "description": "List shipped rule bundles."}
+            {"name": "backup_files", "description": "Snapshot a directory into a rustic repo. Args: {bundle, path, repo, password_env}."},
+            {"name": "repo_bundles", "description": "List shipped rule bundles."},
+            {"name": "repo_init", "description": "Init an encrypted repo. Args: {repo, password_env}."},
+            {"name": "repo_snapshots", "description": "List snapshots. Args: {repo, password_env}."},
+            {"name": "repo_restore", "description": "Restore a snapshot into an empty dir. Args: {repo, snapshot, to, password_env}."},
+            {"name": "repo_check", "description": "Verify a repo. Args: {repo, password_env}."},
+            {"name": "repo_forget", "description": "Keep newest N snapshots. Args: {repo, keep_last?, password_env}."}
         ]
     })
 }
@@ -158,6 +302,51 @@ fn call_tool(name: &str, args: &Value) -> Value {
                 .unwrap_or(5000) as usize;
             backup_dry_run(bundle, &PathBuf::from(path), max_files)
         }
+        "backup_files" | "backup.files" => {
+            let password_env = arg_str(args, "password_env", "");
+            match read_password(&password_env) {
+                Ok(pw) => backup_files(
+                    &arg_str(args, "bundle", "dev-repo-farm"),
+                    &PathBuf::from(arg_str(args, "path", ".")),
+                    &PathBuf::from(arg_str(args, "repo", ".")),
+                    &pw,
+                ),
+                Err(e) => e,
+            }
+        }
+        "repo_init" | "repo.init" => match read_password(&arg_str(args, "password_env", "")) {
+            Ok(pw) => repo_init(&PathBuf::from(arg_str(args, "repo", ".")), &pw),
+            Err(e) => e,
+        },
+        "repo_snapshots" | "repo.snapshots" => {
+            match read_password(&arg_str(args, "password_env", "")) {
+                Ok(pw) => repo_snapshots(&PathBuf::from(arg_str(args, "repo", ".")), &pw),
+                Err(e) => e,
+            }
+        }
+        "repo_restore" | "repo.restore" => {
+            match read_password(&arg_str(args, "password_env", "")) {
+                Ok(pw) => repo_restore(
+                    &PathBuf::from(arg_str(args, "repo", ".")),
+                    &pw,
+                    &arg_str(args, "snapshot", "latest"),
+                    &PathBuf::from(arg_str(args, "to", ".")),
+                ),
+                Err(e) => e,
+            }
+        }
+        "repo_check" | "repo.check" => match read_password(&arg_str(args, "password_env", "")) {
+            Ok(pw) => repo_check(&PathBuf::from(arg_str(args, "repo", ".")), &pw),
+            Err(e) => e,
+        },
+        "repo_forget" | "repo.forget" => match read_password(&arg_str(args, "password_env", "")) {
+            Ok(pw) => repo_forget(
+                &PathBuf::from(arg_str(args, "repo", ".")),
+                &pw,
+                args.get("keep_last").and_then(|k| k.as_u64()).unwrap_or(5) as usize,
+            ),
+            Err(e) => e,
+        },
         "repo_bundles" | "repo.bundles" => repo_bundles(),
         _ => lifeboat_core::dispatch(name),
     }
@@ -223,9 +412,47 @@ fn main() {
                 path,
                 max_files,
             } => print_json(&backup_dry_run(&bundle, &path, max_files)),
+            BackupCmd::Files {
+                bundle,
+                path,
+                repo,
+                password_env,
+            } => match read_password(&password_env) {
+                Ok(pw) => print_json(&backup_files(&bundle, &path, &repo, &pw)),
+                Err(e) => print_json(&e),
+            },
         },
         Cmd::Repo { cmd } => match cmd {
             RepoCmd::Bundles => print_json(&repo_bundles()),
+            RepoCmd::Init { repo, password_env } => match read_password(&password_env) {
+                Ok(pw) => print_json(&repo_init(&repo, &pw)),
+                Err(e) => print_json(&e),
+            },
+            RepoCmd::Snapshots { repo, password_env } => match read_password(&password_env) {
+                Ok(pw) => print_json(&repo_snapshots(&repo, &pw)),
+                Err(e) => print_json(&e),
+            },
+            RepoCmd::Restore {
+                repo,
+                snapshot,
+                to,
+                password_env,
+            } => match read_password(&password_env) {
+                Ok(pw) => print_json(&repo_restore(&repo, &pw, &snapshot, &to)),
+                Err(e) => print_json(&e),
+            },
+            RepoCmd::Check { repo, password_env } => match read_password(&password_env) {
+                Ok(pw) => print_json(&repo_check(&repo, &pw)),
+                Err(e) => print_json(&e),
+            },
+            RepoCmd::Forget {
+                repo,
+                keep_last,
+                password_env,
+            } => match read_password(&password_env) {
+                Ok(pw) => print_json(&repo_forget(&repo, &pw, keep_last)),
+                Err(e) => print_json(&e),
+            },
         },
         Cmd::Mcp => run_mcp_stdio(),
     }
@@ -285,5 +512,41 @@ mod tests {
             v.get("bundles").and_then(|b| b.as_array()).map(|a| a.len()),
             Some(2)
         );
+    }
+
+    #[test]
+    fn password_env_must_be_set() {
+        assert!(read_password("").is_err());
+        assert!(read_password("LIFEBOAT_DEFINITELY_UNSET_VAR_XYZ").is_err());
+    }
+
+    #[test]
+    fn mcp_file_tools_refuse_without_password() {
+        let args = serde_json::json!({"repo": "D:/nope", "password_env": ""});
+        assert!(call_tool("repo_init", &args).get("error").is_some());
+        assert!(call_tool("repo_snapshots", &args).get("error").is_some());
+        assert!(call_tool("backup_files", &args).get("error").is_some());
+    }
+
+    #[test]
+    fn mcp_tools_list_covers_file_repo() {
+        let v = tools_list();
+        let names: Vec<&str> = v
+            .get("tools")
+            .and_then(|t| t.as_array())
+            .unwrap()
+            .iter()
+            .filter_map(|t| t.get("name").and_then(|n| n.as_str()))
+            .collect();
+        for want in [
+            "backup_files",
+            "repo_init",
+            "repo_snapshots",
+            "repo_restore",
+            "repo_check",
+            "repo_forget",
+        ] {
+            assert!(names.contains(&want), "{names:?}");
+        }
     }
 }

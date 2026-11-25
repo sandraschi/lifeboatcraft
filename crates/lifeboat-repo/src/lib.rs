@@ -1,8 +1,8 @@
 #![forbid(unsafe_code)]
-//! lifeboat-repo: file-level dedup repositories + rule engine (Tier 1 chunk 1).
-//! rustic_core integration (snapshot/restore/check) lands in chunk 2; this chunk
-//! owns rule bundles, gitignore honoring, and the dry-run decision report that
-//! the treemap, CLI/MCP tools and farm bundle all consume.
+//! lifeboat-repo: file-level dedup repositories + rule engine (Tier 1 chunk 1-2).
+//! rustic_core integration (snapshot/restore/check) lives in filerepo.rs.
+
+pub mod filerepo;
 
 use globset::{Glob, GlobSet, GlobSetBuilder};
 use serde::{Deserialize, Serialize};

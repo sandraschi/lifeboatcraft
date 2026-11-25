@@ -9,6 +9,8 @@ serde.workspace = true
 serde_json.workspace = true
 ignore = "0.4"
 globset = "0.4"
+rustic_core = "0.14"
+rustic_backend = "0.8"
 
 [lints]
 workspace = true
