@@ -18,7 +18,10 @@ WinRE rescue media, plus dedup file repos (rustic), VHDX export, and Hyper-V res
 
 | Feature | Status | Notes |
 |---|---|---|
-| status/disks/volumes/images via command bus | Implemented (Tier 0 shapes, disks/volumes/images marked planned) | lifeboat-core dispatch, CLI + MCP share path |
+| status/disks/volumes/images via command bus | Implemented (Tier 1 CLI+MCP+GUI share dispatch) | lifeboat-core dispatch, `--json` + stdio + egui chips |
+| backup dry-run + repo bundles | Implemented (Tier 1) | rule bundles, gitignore honoring, writes nothing |
+| Sources treemap (squarified cushion, click-to-rule) | Implemented (Tier 1) | egui_treemap, colored by outcome |
+| Skins, Help Center, chat dock, LLM discovery, Settings | Implemented Tier-1 slice (PRD sec 14) | Dark/Light/RescueAmber, 7 help tabs, Ollama/LMStudio probe, full Settings page |
 | VSS snapshots, used-block imaging | Planned | Tier 1, lifeboat-win |
 | Own image format (zstd, BLAKE3, AES-256-GCM) | Planned (types only) | docs/IMAGE_FORMAT.md, Tier 1 codecs |
 | check, VHDX export + mount | Planned | Tier 1 |
@@ -33,6 +36,6 @@ WinRE rescue media, plus dedup file repos (rustic), VHDX export, and Hyper-V res
 
 Pure-Rust workspace: `lifeboat-core`, `lifeboat-image`, `lifeboat-win`, `lifeboat-vhdx`,
 `lifeboat-repo`, `lifeboat-rescue`, `lifeboat-store`, `lifeboat-mcp` (CLI + MCP stdio),
-`lifeboat-app` (Tier 0 placeholder, egui in Tier 1).
+`lifeboat-app` (Tier 1 egui workstation), `egui_treemap` (shared-candidate cushion treemap crate).
 
 Build rule: core/image/win/repo never depend on app (checked in CI).

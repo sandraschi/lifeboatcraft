@@ -12,6 +12,11 @@ path = "src/main.rs"
 serde.workspace = true
 serde_json.workspace = true
 lifeboat-core = { path = "../lifeboat-core" }
+lifeboat-repo = { path = "../lifeboat-repo" }
+egui.workspace = true
+egui_treemap = { path = "../egui_treemap" }
+eframe = { version = "0.37", default-features = false, features = ["glow"] }
+reqwest = { workspace = true, features = ["blocking"] }
 
 [lints]
 workspace = true
