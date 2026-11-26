@@ -375,6 +375,15 @@ impl VssClient {
         }
     }
 
+    unsafe fn abort(&self) {
+        // Best effort: abort the set, then release cached writer metadata.
+        unsafe {
+            let vtbl = self.vtbl();
+            let _ = (vtbl.AbortBackup)(self.bc);
+            let _ = (vtbl.FreeWriterMetadata)(self.bc);
+        }
+    }
+
     /// Create a non-persistent backup snapshot of `volume` ("C:\\").
     ///
     /// # Safety
@@ -391,6 +400,18 @@ impl VssClient {
                 (vtbl.SetBackupState)(self.bc, 0, 0, VSS_BT_FULL, 0),
             )?;
             self.check("SetContext", (vtbl.SetContext)(self.bc, VSS_CTX_BACKUP))?;
+            // GatherWriterMetadata is required before PrepareForBackup even when
+            // no components are selected: the coordinator tracks VSS state.
+            let mut async_ptr: *mut c_void = std::ptr::null_mut();
+            let hr = (vtbl.GatherWriterMetadata)(self.bc, &mut async_ptr);
+            if hr != S_OK {
+                self.abort();
+                return Err(hr_to_err("GatherWriterMetadata", hr));
+            }
+            if let Err(e) = self.wait_async("GatherWriterMetadata", async_ptr) {
+                self.abort();
+                return Err(e);
+            }
             let mut set_id = GUID_NULL;
             self.check(
                 "StartSnapshotSet",
@@ -400,33 +421,33 @@ impl VssClient {
             let mut snap_id = GUID_NULL;
             let hr = (vtbl.AddToSnapshotSet)(self.bc, wide_ptr(&wvol), GUID_NULL, &mut snap_id);
             if hr != S_OK {
-                let _ = (vtbl.AbortBackup)(self.bc);
+                self.abort();
                 return Err(hr_to_err("AddToSnapshotSet", hr));
             }
             let mut async_ptr: *mut c_void = std::ptr::null_mut();
             let hr = (vtbl.PrepareForBackup)(self.bc, &mut async_ptr);
             if hr != S_OK {
-                let _ = (vtbl.AbortBackup)(self.bc);
+                self.abort();
                 return Err(hr_to_err("PrepareForBackup", hr));
             }
             if let Err(e) = self.wait_async("PrepareForBackup", async_ptr) {
-                let _ = (vtbl.AbortBackup)(self.bc);
+                self.abort();
                 return Err(e);
             }
             let mut async_ptr: *mut c_void = std::ptr::null_mut();
             let hr = (vtbl.DoSnapshotSet)(self.bc, &mut async_ptr);
             if hr != S_OK {
-                let _ = (vtbl.AbortBackup)(self.bc);
+                self.abort();
                 return Err(hr_to_err("DoSnapshotSet", hr));
             }
             if let Err(e) = self.wait_async("DoSnapshotSet", async_ptr) {
-                let _ = (vtbl.AbortBackup)(self.bc);
+                self.abort();
                 return Err(e);
             }
             let mut props: VssSnapshotProp = std::mem::zeroed();
             let hr = (vtbl.GetSnapshotProperties)(self.bc, snap_id, &mut props);
             if hr != S_OK {
-                let _ = (vtbl.AbortBackup)(self.bc);
+                self.abort();
                 return Err(hr_to_err("GetSnapshotProperties", hr));
             }
             let device = read_pwstr(props.device_object);
@@ -445,7 +466,7 @@ impl VssClient {
                 }
             }
             if device.trim().is_empty() {
-                let _ = (vtbl.AbortBackup)(self.bc);
+                self.abort();
                 return Err(WinError::Com(
                     "snapshot has an empty device object".to_string(),
                 ));
@@ -456,6 +477,7 @@ impl VssClient {
                 set_id,
                 device,
                 deleted: false,
+                metadata_gathered: true,
             })
         }
     }
@@ -486,6 +508,7 @@ pub struct VssSnapshot {
     set_id: GUID,
     device: String,
     deleted: bool,
+    metadata_gathered: bool,
 }
 
 impl VssSnapshot {
@@ -511,6 +534,10 @@ impl VssSnapshot {
             }
             self.deleted = true;
             let vtbl = &*((*self.bc).lpVtbl);
+            if self.metadata_gathered {
+                let _ = (vtbl.FreeWriterMetadata)(self.bc);
+                self.metadata_gathered = false;
+            }
             let mut deleted: i32 = 0;
             let mut nondeleted = GUID_NULL;
             let hr = (vtbl.DeleteSnapshots)(

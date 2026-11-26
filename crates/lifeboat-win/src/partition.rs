@@ -100,6 +100,9 @@ pub fn guid_string(g: &[u8; 16]) -> String {
     )
 }
 
+/// Classify a GPT partition type GUID. Exact match only: Lenovo OEM utility
+/// partitions carry C12A7328-...-BA4B-... (one nibble off the UEFI ESP GUID
+/// ...-BA4F-...) and must stay `Other` (see near_miss_guid_is_not_an_esp).
 pub fn classify_gpt(type_guid: &[u8; 16]) -> PartRole {
     if type_guid == &guid_bytes(&GUID_ESP) {
         PartRole::Esp
@@ -425,6 +428,31 @@ pub fn describe() -> Result<Vec<DiskInfo>, WinError> {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn near_miss_guid_is_not_an_esp() {
+        // Real Lenovo OEM partitions use ...BA4B... (one nibble off the UEFI
+        // ESP GUID ...BA4F...). They must NOT classify as Esp; verified against
+        // live Goliath output 2026-11-26 (do not "fix" by loosening the match).
+        let oem: [u8; 16] = [
+            0x28, 0x73, 0x2A, 0xC1, 0x1F, 0xF8, 0xD2, 0x11, 0xBA, 0x4B, 0x00, 0xA0, 0xC9, 0x3E,
+            0xC9, 0x3B,
+        ];
+        assert_eq!(classify_gpt(&oem), PartRole::Other);
+        assert_eq!(guid_string(&oem), "c12a7328-f81f-11d2-ba4b-00a0c93ec93b");
+    }
+
+    #[test]
+    fn esp_bytes_from_live_disk_classify() {
+        // Exact on-disk byte order for C12A7328-F81F-11D2-BA4F-00A0C93EC93B
+        // (data1/2/3 little-endian, data4 as stored).
+        let live: [u8; 16] = [
+            0x28, 0x73, 0x2A, 0xC1, 0x1F, 0xF8, 0xD2, 0x11, 0xBA, 0x4F, 0x00, 0xA0, 0xC9, 0x3E,
+            0xC9, 0x3B,
+        ];
+        assert_eq!(guid_bytes(&GUID_ESP), live);
+        assert_eq!(classify_gpt(&live), PartRole::Esp);
+    }
 
     #[test]
     fn classifies_known_gpts() {
