@@ -26,7 +26,8 @@ WinRE rescue media, plus dedup file repos (rustic), VHDX export, and Hyper-V res
 | Image encryption (AES-256-GCM, Argon2id) | Implemented (Tier 2 chunk 9): per-store salt, nonce-per-chunk, wrong-password/tamper clean errors | `FileStore::open_encrypted`, `--password-env` on all image CLI/MCP/GUI paths |
 | check, VHDX export + mount | Partial: `check` + `export-vhdx` live, Windows parses output (Get-DiskImage OK, mount needs elevation) | lifeboat-vhdx, `image export` CLI/MCP/GUI |
 | Incremental/differential chains + image retention | Implemented (Tier 2 chunk 10): kind + parent links, storage dedupes by hash, self-contained (no chain walk for verify/export); `forget --keep-last` + unreferenced-chunk GC, never deletes the last descriptor | `image create --kind --parent`, `image forget` CLI/MCP |
-| Schedules, MCP confirm gates | Implemented (Tier 2 chunk 11): gate on all mutating MCP tools; JSON schedules + run-due executor | lifeboat-core schedule, `schedule` CLI/MCP |
+| Schedules, MCP confirm gates | Implemented (Tier 2 chunk 11): gate on all mutating MCP tools; JSON schedules + run-due executor |
+| System image (ESP/MSR/Windows set) | Implemented Tier-2 slice (chunk 12): GPT/MBR discovery + role classification, per-partition descriptors + manifest, tested on synthetic layouts; live run needs elevation | `system describe`, `image system` CLI+MCP | lifeboat-core schedule, `schedule` CLI/MCP |
 | System image | Planned | Tier 2 next |
 | Rescue media from WinRE, restore, boot repair, Hyper-V gate | Planned | Tier 3 |
 | Clone/delta, MBR/GPT, resize, universal restore | Planned | Tier 4 |

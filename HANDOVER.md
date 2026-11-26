@@ -1,9 +1,10 @@
 # HANDOVER - lifeboatcraft
 
-- Status: Tier 2 chunk 11 done (2026-11-25). Tree green, 99 tests.
-- Exit evidence: confirm gate verified over MCP stdio; schedule add/list/run-due
-  live via CLI; run-due executes image + rustic tasks and marks them ran.
-- Next: system image (ESP/MSR/Windows partition set, Tier 2 exit).
+- Status: Tier 2 chunk 12 done (2026-11-25). Tree green, 107 tests.
+- Exit evidence: synthetic-layout parse matches real struct offsets; role classification
+  covered; live paths fail clean without elevation; confirm gates cover new tools.
+- Tier 2 code-complete pending elevated proof run. Next: Tier 3 (WinRE rescue media,
+  restore + boot repair, Hyper-V boot gate).
 - Claim: released by this handover (Tier 2 chunks 9-10 done).
 
 - Status: Tier 2 chunk 9 done (2026-11-25). Tree green, 88 tests.

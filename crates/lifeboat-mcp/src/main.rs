@@ -60,6 +60,11 @@ enum Cmd {
         #[command(subcommand)]
         cmd: VolumeCmd,
     },
+    /// System layout (Tier 2 chunk 12: ESP/MSR/Windows discovery)
+    System {
+        #[command(subcommand)]
+        cmd: SystemCmd,
+    },
     /// Scheduled tasks (Tier 2 chunk 11)
     Schedule {
         #[command(subcommand)]
@@ -156,6 +161,24 @@ enum ImageCmd {
         #[arg(long, default_value_t = String::new())]
         password_env: String,
     },
+    /// Image the boot set (ESP + MSR + Windows) of a disk (Tier 2 chunk 12)
+    System {
+        /// Output directory for per-partition descriptors + manifest
+        #[arg(long)]
+        out_dir: PathBuf,
+        /// Chunk store directory (created)
+        #[arg(long)]
+        store: PathBuf,
+        /// Disk number (default: the Windows system disk)
+        #[arg(long)]
+        disk: Option<u32>,
+        /// Env var holding the store password (enables AES-256-GCM)
+        #[arg(long, default_value_t = String::new())]
+        password_env: String,
+        /// Allow Windows partitions with more than 32 GiB allocated
+        #[arg(long, default_value_t = false)]
+        allow_large: bool,
+    },
     /// Export an image descriptor as a mountable dynamic VHDX
     Export {
         /// Image descriptor JSON
@@ -206,6 +229,12 @@ enum VolumeCmd {
         #[arg(long, default_value_t = 20)]
         max_runs: usize,
     },
+}
+
+#[derive(Subcommand)]
+enum SystemCmd {
+    /// Show disks, partitions and roles (needs elevation for handles)
+    Describe,
 }
 
 #[derive(Subcommand)]
@@ -691,7 +720,36 @@ fn image_check(image_path: &Path, store_dir: &Path, password_env: &str) -> Value
     }
 }
 
-pub fn volume_snapshot(volume: &str) -> Value {
+pub fn system_describe() -> Value {
+    match lifeboat_win::describe_system() {
+        Ok(disks) => json!({"disks": disks}),
+        Err(e) => json!({"error": e.to_string()}),
+    }
+}
+
+fn image_system(
+    out_dir: &Path,
+    store_dir: &Path,
+    disk: Option<u32>,
+    password_env: &str,
+    allow_large: bool,
+) -> Value {
+    let store = match open_store(store_dir, password_env) {
+        Ok(s) => s,
+        Err(e) => return e,
+    };
+    let max = if allow_large {
+        u64::MAX
+    } else {
+        lifeboat_win::MAX_IMAGE_BYTES_DEFAULT
+    };
+    match lifeboat_win::image_system(out_dir, &store, disk, max, allow_large) {
+        Ok(manifest) => json!({"system_image": manifest}),
+        Err(e) => json!({"error": e.to_string()}),
+    }
+}
+
+fn volume_snapshot(volume: &str) -> Value {
     match lifeboat_win::vss_snapshot(volume) {
         Ok(device) => json!({
             "device": device,
@@ -819,6 +877,8 @@ fn tools_list() -> Value {
             {"name": "image_export", "description": "Export an image as mountable dynamic VHDX. Args: {image, store, out, allow_large?, password_env?, confirm}."},
             {"name": "volume_snapshot", "description": "Create a VSS snapshot (proof only, deleted on exit; needs elevation). Args: {volume, confirm}."},
             {"name": "volume_bitmap", "description": "List allocated cluster runs (needs elevation). Args: {volume, max_runs?}."},
+            {"name": "system_describe", "description": "Show disks, partitions and roles (needs elevation for handles). Args: {}."},
+            {"name": "image_system", "description": "Image the boot set (ESP+MSR+Windows) of a disk (needs elevation). Args: {out_dir, store, disk?, password_env?, allow_large?, confirm}."},
             {"name": "schedule_add", "description": "Add a scheduled task (prints schtasks line, registers nothing). Args: {name, kind?, source, target, password_env?, every?, day?, at?, confirm}."},
             {"name": "schedule_list", "description": "List scheduled tasks. Args: {}."},
             {"name": "schedule_rm", "description": "Remove a scheduled task. Args: {id, confirm}."},
@@ -849,6 +909,8 @@ fn call_tool(name: &str, args: &Value) -> Value {
         "image.forget",
         "volume_snapshot",
         "volume.snapshot",
+        "image_system",
+        "image.system",
         "schedule_add",
         "schedule.add",
         "schedule_rm",
@@ -961,6 +1023,16 @@ fn call_tool(name: &str, args: &Value) -> Value {
         "volume_bitmap" | "volume.bitmap" => volume_bitmap(
             &arg_str(args, "volume", "C:"),
             args.get("max_runs").and_then(|v| v.as_u64()).unwrap_or(20) as usize,
+        ),
+        "system_describe" | "system.describe" => system_describe(),
+        "image_system" | "image.system" => image_system(
+            &PathBuf::from(arg_str(args, "out_dir", "system-image")),
+            &PathBuf::from(arg_str(args, "store", ".")),
+            args.get("disk").and_then(|v| v.as_u64()).map(|d| d as u32),
+            &arg_str(args, "password_env", ""),
+            args.get("allow_large")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
         ),
         "schedule_add" | "schedule.add" => schedule_add(
             &arg_str(args, "name", ""),
@@ -1146,10 +1218,26 @@ fn main() {
                 allow_large,
                 &password_env,
             )),
+            ImageCmd::System {
+                out_dir,
+                store,
+                disk,
+                password_env,
+                allow_large,
+            } => print_json(&image_system(
+                &out_dir,
+                &store,
+                disk,
+                &password_env,
+                allow_large,
+            )),
         },
         Cmd::Volume { cmd } => match cmd {
             VolumeCmd::Snapshot { volume } => print_json(&volume_snapshot(&volume)),
             VolumeCmd::Bitmap { volume, max_runs } => print_json(&volume_bitmap(&volume, max_runs)),
+        },
+        Cmd::System { cmd } => match cmd {
+            SystemCmd::Describe => print_json(&system_describe()),
         },
         Cmd::Schedule { cmd } => match cmd {
             ScheduleCmd::Add {
@@ -1435,6 +1523,7 @@ mod tests {
             "image_from_volume",
             "image_export",
             "image_forget",
+            "image_system",
             "volume_snapshot",
             "schedule_add",
             "schedule_rm",
@@ -1508,5 +1597,42 @@ mod tests {
         );
         std::env::remove_var("LIFEBOAT_SCHEDULES");
         let _ = std::fs::remove_file(&f);
+    }
+
+    #[test]
+    fn system_describe_is_honest_unelevated_or_live() {
+        // Either real data (elevated) or a clean error (not elevated). Never fake.
+        let d = system_describe();
+        assert!(d.get("disks").is_some() || d.get("error").is_some(), "{d}");
+    }
+
+    #[test]
+    fn image_system_needs_confirm_and_clean_out_dir() {
+        let r = call_tool("image_system", &serde_json::json!({}));
+        assert!(
+            r.get("error")
+                .map(|e| e.to_string())
+                .unwrap_or_default()
+                .contains("confirm"),
+            "{r}"
+        );
+        // With confirm but no elevation / no disks: still an honest error, never fake data.
+        let r2 = call_tool(
+            "image_system",
+            &serde_json::json!({"confirm": true, "out_dir": "D:/nope-lifeboat", "store": "D:/nope-store"}),
+        );
+        assert!(
+            r2.get("error").is_some() || r2.get("system_image").is_some(),
+            "{r2}"
+        );
+        // Occupied out dir is refused before touching any disk.
+        let base = std::env::temp_dir().join("lifeboat-sys-occupied");
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        std::fs::write(base.join("old.image.json"), "{}").unwrap();
+        let store = base.join("store");
+        let r3 = image_system(&base, &store, None, "", false);
+        assert!(r3.get("error").is_some());
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

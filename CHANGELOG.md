@@ -1,6 +1,10 @@
 # Changelog
 
-## 2026-11-25 - Tier 2 chunk 11: MCP confirm gates + schedules (99 tests)
+## 2026-11-25 - Tier 2 chunk 12: system image discovery + imaging (107 tests)
+- GPT/MBR partition enumeration, ESP/MSR/Windows/Recovery classification, drive-letter
+  mapping via volume extents, system-disk detection. Tested on synthetic layouts.
+- `image system`: ESP/MSR raw-read + Windows via VSS into per-partition descriptors
+  plus a JSON manifest. Live runs need elevation (clean AccessDenied otherwise).
 - Every mutating MCP tool requires {"confirm": true}; read tools stay ungated.
 - JSON schedules (daily/weekly/once), `schedule add/list/rm/run-due`; run-due
   executes image snapshots + rustic backups (passwords via named env vars).
