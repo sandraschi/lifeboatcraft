@@ -43,7 +43,7 @@ pub fn normalize_volume(input: &str) -> Result<String, WinError> {
     ))
 }
 
-struct VolumeHandle {
+pub(crate) struct VolumeHandle {
     handle: HANDLE,
 }
 
@@ -53,7 +53,7 @@ impl VolumeHandle {
     /// # Safety
     /// `path` must be a valid NUL-terminated UTF-16 device/volume path.
     /// The handle is closed exactly once by Drop.
-    fn open(path: &[u16]) -> Result<VolumeHandle, WinError> {
+    pub(crate) fn open(path: &[u16]) -> Result<VolumeHandle, WinError> {
         let handle = unsafe {
             CreateFileW(
                 path.as_ptr(),
@@ -75,7 +75,7 @@ impl VolumeHandle {
     ///
     /// # Safety
     /// `offset` and `offset + buf.len()` must be within the device.
-    fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<(), WinError> {
+    pub(crate) fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<(), WinError> {
         unsafe {
             let mut new_pos: i64 = 0;
             let ok = SetFilePointerEx(self.handle, offset as i64, &mut new_pos, FILE_BEGIN);

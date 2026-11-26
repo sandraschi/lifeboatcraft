@@ -47,9 +47,13 @@ pub fn hr_to_err(op: &str, hr: i32) -> WinError {
     }
 }
 
+pub mod partition;
+pub mod system;
 pub mod volume;
 pub mod vss;
 
+pub use partition::{describe, DiskInfo, PartRole, PartitionInfo};
+pub use system::{describe_system, image_system, SystemImage, SystemPart};
 pub use volume::{
     cluster_bytes, image_volume, normalize_volume, used_runs, MAX_IMAGE_BYTES_DEFAULT,
 };
