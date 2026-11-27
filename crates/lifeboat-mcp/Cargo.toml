@@ -18,6 +18,7 @@ lifeboat-repo = { path = "../lifeboat-repo" }
 lifeboat-image = { path = "../lifeboat-image" }
 lifeboat-vhdx = { path = "../lifeboat-vhdx" }
 lifeboat-win = { path = "../lifeboat-win" }
+lifeboat-rescue = { path = "../lifeboat-rescue" }
 
 [lints]
 workspace = true
