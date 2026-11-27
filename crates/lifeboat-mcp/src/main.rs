@@ -318,6 +318,37 @@ enum RescueCmd {
         #[arg(long)]
         esp: String,
     },
+    /// Hyper-V restore-and-boot gate (Tier 3 chunk 15): restore to a VHDX,
+    /// attach to a throwaway Gen1 VM, start, observe, remove
+    BootGate {
+        /// Image descriptor JSON
+        #[arg(long)]
+        image: PathBuf,
+        /// Chunk store directory
+        #[arg(long)]
+        store: PathBuf,
+        /// Work directory for gate.vhdx + script (absolute, non-system)
+        #[arg(long)]
+        workdir: PathBuf,
+        /// VM name suffix, letters/digits/dashes (final: lifeboat-gate-<suffix>)
+        #[arg(long, default_value_t = String::from("run-01"))]
+        vm: String,
+        /// VM RAM in MiB (512..=32768)
+        #[arg(long, default_value_t = 2048)]
+        memory_mb: u64,
+        /// Hyper-V switch name
+        #[arg(long, default_value_t = String::from("Default Switch"))]
+        switch: String,
+        /// Observation timeout in seconds (30..=1800)
+        #[arg(long, default_value_t = 120)]
+        timeout_s: u64,
+        /// Actually run the gate (restore + VM lifecycle). Without it, prints the plan only
+        #[arg(long, default_value_t = false)]
+        execute: bool,
+        /// Env var holding the store password (if encrypted)
+        #[arg(long, default_value_t = String::new())]
+        password_env: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -964,6 +995,98 @@ pub fn rescue_boot_repair(windows: &str, esp: &str) -> Value {
     }
 }
 
+/// Boot-gate plan. Pure: validates and renders the VM script, writes nothing.
+pub fn rescue_boot_gate_plan(
+    workdir: &Path,
+    vm: &str,
+    memory_mb: u64,
+    switch: &str,
+    timeout_s: u64,
+) -> Value {
+    match lifeboat_rescue::bootgate::plan_boot_gate(workdir, vm, memory_mb, switch, timeout_s) {
+        Ok(plan) => json!({"plan": plan, "executed": false}),
+        Err(e) => json!({"error": e}),
+    }
+}
+
+/// Knobs for the boot gate VM. Validated by `plan_boot_gate`.
+pub struct BootGateOpts {
+    pub vm: String,
+    pub memory_mb: u64,
+    pub switch: String,
+    pub timeout_s: u64,
+}
+
+/// Boot-gate execute (CLI only): restore the image to `<workdir>/gate.vhdx`,
+/// write the VM script beside it, run it, return its report. The VM part needs
+/// elevation; without it the script reports access denied honestly.
+pub fn rescue_boot_gate(
+    image_path: &Path,
+    store_dir: &Path,
+    workdir: &Path,
+    opts: &BootGateOpts,
+    password_env: &str,
+) -> Value {
+    let plan = match lifeboat_rescue::bootgate::plan_boot_gate(
+        workdir,
+        &opts.vm,
+        opts.memory_mb,
+        &opts.switch,
+        opts.timeout_s,
+    ) {
+        Ok(p) => p,
+        Err(e) => return json!({"error": e}),
+    };
+    if std::fs::create_dir_all(&plan.config.workdir).is_err() {
+        return json!({"error": "cannot create workdir"});
+    }
+    // The gate needs a real VHDX container (partition table + NTFS), which is
+    // what `image export` produces. A raw placed-bytes file is not attachable.
+    let exp = image_export(
+        image_path,
+        store_dir,
+        &plan.config.vhdx_path,
+        false,
+        password_env,
+    );
+    if exp.get("error").is_some() {
+        return exp;
+    }
+    let script_path = plan.config.workdir.join("boot-gate.ps1");
+    if std::fs::write(&script_path, &plan.script).is_err() {
+        return json!({"error": "cannot write gate script"});
+    }
+    let out = std::process::Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            &script_path.to_string_lossy(),
+        ])
+        .output();
+    match out {
+        Ok(o) => {
+            let stdout = String::from_utf8_lossy(&o.stdout).to_string();
+            let stderr = String::from_utf8_lossy(&o.stderr).to_string();
+            let report: Value = stdout
+                .lines()
+                .rev()
+                .find_map(|l| serde_json::from_str::<Value>(l.trim()).ok())
+                .unwrap_or(Value::Null);
+            json!({
+                "vhdx": plan.config.vhdx_path,
+                "vm": plan.config.vm_name,
+                "exit": o.status.code(),
+                "report": report,
+                "raw_tail": stdout.lines().rev().take(30).collect::<Vec<_>>(),
+                "stderr_tail": stderr.lines().rev().take(10).collect::<Vec<_>>(),
+            })
+        }
+        Err(e) => json!({"error": std::format!("cannot launch powershell: {e}")}),
+    }
+}
+
 fn restore_target_from(
     to_file: Option<&Path>,
     to_device: Option<&str>,
@@ -1215,6 +1338,7 @@ fn tools_list() -> Value {
             {"name": "rescue_plan", "description": "Print the rescue build plan for a target; executes nothing. Args: {target?, file?, drive?}."},
             {"name": "rescue_stage", "description": "Copy the discovered image into a staging dir (no boot changes). Args: {dir, confirm}."},
             {"name": "rescue_boot_repair", "description": "Print boot-repair steps for a restored Windows; executes nothing. Args: {windows, esp}."},
+            {"name": "rescue_boot_gate_plan", "description": "Validate and render the Hyper-V gate (VM script); writes nothing. Args: {workdir, vm?, memory_mb?, switch?, timeout_s?}."},
             {"name": "image_restore_plan", "description": "Show what a restore would write; touches nothing. Args: {image, store, to_file?, to_device?, disk_id?, password_env?}."},
         ]
     })
@@ -1416,6 +1540,19 @@ fn call_tool(name: &str, args: &Value) -> Value {
         "rescue_boot_repair" | "rescue.boot_repair" => {
             rescue_boot_repair(&arg_str(args, "windows", ""), &arg_str(args, "esp", ""))
         }
+        "rescue_boot_gate_plan" | "rescue.boot_gate_plan" => rescue_boot_gate_plan(
+            &PathBuf::from(arg_str(args, "workdir", r"C:\Temp\lb-gate")),
+            &arg_str(args, "vm", "run-01"),
+            args.get("memory_mb")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(2048),
+            &arg_str(args, "switch", "Default Switch"),
+            args.get("timeout_s")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(120),
+        ),
+        // No MCP execute path for the gate: starting VMs from an agent session
+        // is outside the safety model. Use the CLI (`rescue boot-gate --execute`).
         "image_restore_plan" | "image.restore_plan" => {
             let to_file = args
                 .get("to_file")
@@ -1657,6 +1794,37 @@ fn main() {
             RescueCmd::Stage { dir } => print_json(&rescue_stage(&dir)),
             RescueCmd::BootRepair { windows, esp } => {
                 print_json(&rescue_boot_repair(&windows, &esp))
+            }
+            RescueCmd::BootGate {
+                image,
+                store,
+                workdir,
+                vm,
+                memory_mb,
+                switch,
+                timeout_s,
+                execute,
+                password_env,
+            } => {
+                if execute {
+                    let opts = BootGateOpts {
+                        vm,
+                        memory_mb,
+                        switch,
+                        timeout_s,
+                    };
+                    print_json(&rescue_boot_gate(
+                        &image,
+                        &store,
+                        &workdir,
+                        &opts,
+                        &password_env,
+                    ))
+                } else {
+                    print_json(&rescue_boot_gate_plan(
+                        &workdir, &vm, memory_mb, &switch, timeout_s,
+                    ))
+                }
             }
         },
         Cmd::Schedule { cmd } => match cmd {
@@ -2054,5 +2222,69 @@ mod tests {
         let r3 = image_system(&base, &store, None, "", false);
         assert!(r3.get("error").is_some());
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn boot_gate_plan_validates_without_side_effects() {
+        // Relative workdir rejected; nothing created.
+        let r = call_tool(
+            "rescue_boot_gate_plan",
+            &serde_json::json!({"workdir": "relative/path", "vm": "t-01"}),
+        );
+        assert!(r.get("error").is_some(), "{r}");
+        // Hostile VM suffix rejected.
+        let r2 = call_tool(
+            "rescue_boot_gate_plan",
+            &serde_json::json!({"workdir": "C:\\Temp\\lb-gate-t", "vm": "x';evil"}),
+        );
+        assert!(r2.get("error").is_some(), "{r2}");
+        // Valid plan reports config and never executes.
+        let r3 = call_tool(
+            "rescue_boot_gate_plan",
+            &serde_json::json!({"workdir": "C:\\Temp\\lb-gate-t", "vm": "t-01"}),
+        );
+        assert_eq!(
+            r3.get("plan")
+                .and_then(|p| p.get("config"))
+                .and_then(|c| c.get("vm_name"))
+                .and_then(|v| v.as_str()),
+            Some("lifeboat-gate-t-01"),
+            "{r3}"
+        );
+        assert_eq!(
+            r3.get("executed").and_then(|v| v.as_bool()),
+            Some(false),
+            "{r3}"
+        );
+    }
+
+    #[test]
+    fn boot_gate_execute_needs_a_real_image() {
+        // Missing descriptor fails before any workdir, VM or disk is touched.
+        let opts = BootGateOpts {
+            vm: "t-01".to_string(),
+            memory_mb: 2048,
+            switch: "Default Switch".to_string(),
+            timeout_s: 120,
+        };
+        let r = rescue_boot_gate(
+            Path::new("C:\\Temp\\lb-gate-nope\\missing.image.json"),
+            Path::new("C:\\Temp\\lb-gate-nope\\store"),
+            Path::new("C:\\Temp\\lb-gate-nope"),
+            &opts,
+            "",
+        );
+        assert!(r.get("error").is_some(), "{r}");
+        // No gate artifacts: no VHDX, no VM script (the store dir itself may
+        // exist because opening a store creates it; that is normal).
+        assert!(
+            !Path::new("C:\\Temp\\lb-gate-nope\\gate.vhdx").exists(),
+            "no VHDX on a bad descriptor"
+        );
+        assert!(
+            !Path::new("C:\\Temp\\lb-gate-nope\\boot-gate.ps1").exists(),
+            "no script on a bad descriptor"
+        );
+        let _ = std::fs::remove_dir_all("C:\\Temp\\lb-gate-nope");
     }
 }

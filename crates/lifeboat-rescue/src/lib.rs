@@ -13,6 +13,8 @@
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
+pub mod bootgate;
+
 /// A WIM must start with this 8-byte signature.
 const WIM_MAGIC: &[u8; 8] = b"MSWIM\0\0\0";
 /// Below this a "WIM" is a stub or truncated download, not a bootable image.
