@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-11-28 - Tier 3 chunk 15: Hyper-V gate code done, live proof pending (133 tests)
+- `lifeboat-rescue::bootgate` + CLI `rescue boot-gate` (`--execute` runs,
+  otherwise plan only) + MCP `rescue_boot_gate_plan`. Restores via export to a
+  real VHDX, throwaway `lifeboat-gate-*` Gen1 VM, start/observe/remove with a
+  `vm_removed` self-check. Live elevated run still open (UAC cancelled).
+
 ## 2026-11-27 - Tier 3 chunk 14: restore engine + boot repair plan (126 tests)
 - `lifeboat-win::restore`: `plan_restore` (pure) + `restore_to_file` (safe Rust)
   + `restore_to_volume` (running-disk guard; typed disk id required by callers).

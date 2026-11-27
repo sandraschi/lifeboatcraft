@@ -29,7 +29,7 @@ WinRE rescue media, plus dedup file repos (rustic), VHDX export, and Hyper-V res
 | Schedules, MCP confirm gates | Implemented (Tier 2 chunk 11): gate on all mutating MCP tools; JSON schedules + run-due executor |
 | System image (ESP/MSR/Windows set) | Implemented Tier-2 slice (chunk 12): GPT/MBR discovery + role classification, per-partition descriptors + manifest, tested on synthetic layouts; live run needs elevation | `system describe`, `image system` CLI+MCP | lifeboat-core schedule, `schedule` CLI/MCP |
 | System image | Planned | Tier 2 next |
-| Rescue media from WinRE, restore, boot repair, Hyper-V gate | Partial | Discovery + staging + plan-first boot media live (chunk 13); restore engine + boot-repair plan live, file round-trip proven (chunk 14); ISO/USB writing and the Hyper-V gate still ahead |
+| Rescue media from WinRE, restore, boot repair, Hyper-V gate | Partial | Discovery + staging + plan live (chunk 13); restore engine + boot-repair plan, file round-trip proven (chunk 14); Hyper-V gate code done, live proof pending (chunk 15); ISO/USB writing still ahead |
 | Clone/delta, MBR/GPT, resize, universal restore | Planned | Tier 4 |
 | Dedup file repos (rustic), NAS/cloud, MagpieCraft link | Partial: init/snapshot/list/restore/check/forget live on local disks (Tier 1); NAS/cloud + MagpieCraft link Tier 5 |
 | BitLocker, ARM64, small-disk restore, server polish | Planned | Tier 6 |

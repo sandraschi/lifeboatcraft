@@ -1,5 +1,19 @@
 # HANDOVER - lifeboatcraft
 
+- Status: Tier 3 chunk 15 code done, LIVE PROOF PENDING (2026-11-28). Tree green, 133 tests.
+- Gate code: `rescue boot-gate` restores via `image export` to `<workdir>/gate.vhdx`,
+  writes a generated Hyper-V lifecycle script, runs it, returns the VM report
+  (states, heartbeat, vm_removed self-check). Plan by default; `--execute` runs.
+  MCP gets `rescue_boot_gate_plan` only.
+- Live run attempted 2026-11-28 (C:\Temp\lb-gate.ps1): VSS image of a 400 MB NTFS
+  VHDX + export + throwaway Gen1 VM start/observe/remove. UAC prompt was
+  cancelled, so no log exists and nothing ran. Re-run elevated to complete Tier 3.
+- Expected observation for data images: firmware reports no OS (they carry data,
+  not a bootloader). OS boot needs a bootable system image + boot repair (chunk 14
+  plan exists). The gate judges attach+start+cleanup, not OS boot.
+- Next: run the elevated gate, then Tier 4 (clone/delta, MBR-GPT, resize).
+- Claim: released by this handover (chunk 15 code closed; proof open).
+
 - Status: Tier 3 chunk 14 done (2026-11-27). Tree green, 126 tests.
 - Exit evidence (live, Goliath, UNELEVATED):
   - `image create` (dir with 50,015 bytes) -> `image restore-plan --to-file` ->
