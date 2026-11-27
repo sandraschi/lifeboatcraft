@@ -46,11 +46,58 @@ pub fn rescue_amber_visuals() -> Visuals {
     v
 }
 
+pub fn baroque_gold_visuals() -> Visuals {
+    let mut v = Visuals::dark();
+    v.panel_fill = Color32::from_rgb(44, 12, 24);
+    v.window_fill = Color32::from_rgb(24, 6, 14);
+    v.extreme_bg_color = Color32::from_rgb(24, 6, 14);
+    v.override_text_color = Some(Color32::from_rgb(255, 246, 224));
+    v.weak_text_color = Some(Color32::from_rgb(236, 204, 134));
+    let gold = Color32::from_rgb(229, 184, 75);
+    v.window_stroke = egui::Stroke::new(2.0, gold);
+    v.widgets.noninteractive.bg_fill = Color32::from_rgb(56, 16, 30);
+    v.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.5, gold);
+    v.widgets.inactive.bg_stroke = egui::Stroke::new(1.2, gold);
+    v.widgets.hovered.bg_stroke = egui::Stroke::new(2.0, Color32::from_rgb(245, 197, 66));
+    v.selection.bg_fill = Color32::from_rgb(138, 98, 42);
+    v
+}
+
+pub fn robot_circuit_visuals() -> Visuals {
+    let mut v = harsh_visuals();
+    v.panel_fill = Color32::from_rgb(15, 20, 28);
+    v.window_fill = Color32::from_rgb(9, 12, 18);
+    v.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.2, Color32::from_rgb(56, 189, 248));
+    v.widgets.hovered.bg_stroke = egui::Stroke::new(1.8, Color32::from_rgb(52, 211, 153));
+    v
+}
+
 pub fn apply_skin(ctx: &egui::Context, skin: Skin) {
     match skin {
         Skin::Dark => ctx.set_visuals(harsh_visuals()),
         Skin::Light => ctx.set_visuals(crisp_light_visuals()),
         Skin::RescueAmber => ctx.set_visuals(rescue_amber_visuals()),
+        Skin::BaroqueGold => ctx.set_visuals(baroque_gold_visuals()),
+        Skin::RobotCircuit => ctx.set_visuals(robot_circuit_visuals()),
+    }
+    for theme in [egui::Theme::Dark, egui::Theme::Light] {
+        ctx.style_mut_of(theme, |style| {
+            style
+                .text_styles
+                .insert(egui::TextStyle::Heading, egui::FontId::proportional(20.0));
+            style
+                .text_styles
+                .insert(egui::TextStyle::Body, egui::FontId::proportional(14.5));
+            style
+                .text_styles
+                .insert(egui::TextStyle::Button, egui::FontId::proportional(14.0));
+            style
+                .text_styles
+                .insert(egui::TextStyle::Monospace, egui::FontId::monospace(13.5));
+            style
+                .text_styles
+                .insert(egui::TextStyle::Small, egui::FontId::proportional(12.5));
+        });
     }
 }
 

@@ -48,11 +48,19 @@ pub enum Skin {
     Dark,
     Light,
     RescueAmber,
+    BaroqueGold,
+    RobotCircuit,
 }
 
 impl Skin {
     pub fn all() -> &'static [Skin] {
-        &[Skin::Dark, Skin::Light, Skin::RescueAmber]
+        &[
+            Skin::Dark,
+            Skin::Light,
+            Skin::RescueAmber,
+            Skin::BaroqueGold,
+            Skin::RobotCircuit,
+        ]
     }
 
     pub fn label(&self) -> &'static str {
@@ -60,6 +68,8 @@ impl Skin {
             Skin::Dark => "Dark (slate-950)",
             Skin::Light => "Light (Daylight Booth)",
             Skin::RescueAmber => "Rescue Amber",
+            Skin::BaroqueGold => "Baroque Velvet & Gold",
+            Skin::RobotCircuit => "Robot Circuit & Gears",
         }
     }
 }

@@ -507,24 +507,27 @@ impl eframe::App for LifeboatApp {
 
         self.menu_bar(ui);
 
-        egui::Panel::left("nav").show(ui, |ui| {
-            ui.heading("Lifeboat");
-            for p in Page::all() {
-                if ui.selectable_label(self.ui.page == *p, p.label()).clicked() {
-                    self.ui.page = *p;
-                    state::save_ui(&self.ui);
+        egui::Panel::left("nav")
+            .resizable(true)
+            .default_size(190.0)
+            .size_range(150.0..=320.0)
+            .show(ui, |ui| {
+                ui.heading("Lifeboat");
+                for p in Page::all() {
+                    if ui.selectable_label(self.ui.page == *p, p.label()).clicked() {
+                        self.ui.page = *p;
+                        state::save_ui(&self.ui);
+                    }
                 }
-            }
-            ui.separator();
-            ui.checkbox(&mut self.show_chat, "Chat dock");
-            ui.weak("Tier 1");
-        });
+                ui.separator();
+                ui.checkbox(&mut self.show_chat, "Chat dock");
+                ui.weak("Tier 1");
+            });
 
         if self.show_chat {
             egui::Panel::right("chat_dock")
                 .default_size(360.0)
-                .min_size(280.0)
-                .max_size(480.0)
+                .size_range(260.0..=600.0)
                 .resizable(true)
                 .show(ui, |ui| {
                     ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
