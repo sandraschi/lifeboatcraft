@@ -70,6 +70,11 @@ enum Cmd {
         #[command(subcommand)]
         cmd: ScheduleCmd,
     },
+    /// Rescue media from the local WinRE image (Tier 3 chunk 13)
+    Rescue {
+        #[command(subcommand)]
+        cmd: RescueCmd,
+    },
     /// MCP stdio server (MCP 2024-11-05, stdout = pure JSON-RPC)
     Mcp,
 }
@@ -235,6 +240,30 @@ enum VolumeCmd {
 enum SystemCmd {
     /// Show disks, partitions and roles (needs elevation for handles)
     Describe,
+}
+
+#[derive(Subcommand)]
+enum RescueCmd {
+    /// List usable WinRE/WinPE images on this machine (validates the WIM header)
+    Find,
+    /// Print the build plan for a target; nothing is executed
+    Plan {
+        /// boot-menu | iso | usb
+        #[arg(long, default_value_t = String::from("boot-menu"))]
+        target: String,
+        /// Output file for --target iso
+        #[arg(long, default_value_t = String::from("lifeboat-rescue.iso"))]
+        file: String,
+        /// Drive letter for --target usb (e.g. F)
+        #[arg(long, default_value_t = String::new())]
+        drive: String,
+    },
+    /// Copy the discovered image into a staging directory (no boot changes)
+    Stage {
+        /// Staging directory (default C:\Lifeboat\Rescue)
+        #[arg(long, default_value_t = String::from(r"C:\Lifeboat\Rescue"))]
+        dir: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -727,6 +756,148 @@ pub fn system_describe() -> Value {
     }
 }
 
+/// Discover rescue images on this machine: ReAgent.xml gives the recovery
+/// partition's byte offset, which is matched against our own partition enumeration
+/// to build a GLOBALROOT path for a partition that has no drive letter.
+/// Returns the sources (best first) plus a note explaining an empty result.
+fn discover_rescue_sources() -> (Vec<lifeboat_rescue::WinreSource>, Option<String>) {
+    let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_string());
+    let mut candidates = lifeboat_rescue::winre_candidates(Path::new(&root));
+    let mut reagent_note: Option<String> = None;
+    let xml_path = Path::new(&root)
+        .join("System32")
+        .join("Recovery")
+        .join("ReAgent.xml");
+    if let Ok(xml) = std::fs::read_to_string(&xml_path) {
+        if let Some(loc) = lifeboat_rescue::parse_reagent(&xml) {
+            // 1. Partition-matched GLOBALROOT path (needs elevation to enumerate).
+            match lifeboat_win::describe_system() {
+                Ok(disks) => {
+                    let mut matched = false;
+                    for d in &disks {
+                        for p in &d.partitions {
+                            if p.offset_bytes == loc.offset {
+                                matched = true;
+                                candidates.insert(
+                                    0,
+                                    (
+                                        lifeboat_rescue::globalroot_wim(
+                                            d.number, p.number, &loc.path,
+                                        ),
+                                        lifeboat_rescue::WinreKind::RecoveryPartition,
+                                    ),
+                                );
+                            }
+                        }
+                    }
+                    if !matched {
+                        reagent_note = Some(format!(
+                            "ReAgent.xml records WinRE at partition offset {} but no enumerated \
+                             partition starts there",
+                            loc.offset
+                        ));
+                    }
+                }
+                Err(e) => {
+                    reagent_note = Some(format!(
+                        "ReAgent.xml records WinRE at partition offset {} ({}); locating that \
+                         partition needs elevation: {e}",
+                        loc.offset, loc.guid
+                    ));
+                }
+            }
+            // 2. Volume device paths. Volume enumeration and reading the recovery
+            //    image need no elevation, so this is the path a normal user gets.
+            if let Ok(vols) = lifeboat_win::list_volumes() {
+                for v in vols {
+                    candidates.push((
+                        lifeboat_rescue::volume_guid_wim(&v, &loc.path),
+                        lifeboat_rescue::WinreKind::RecoveryPartition,
+                    ));
+                }
+            }
+        }
+    }
+    let found = lifeboat_rescue::find_winre_in(&candidates);
+    // An elevation note only matters if the unelevated route found nothing.
+    let mut reagent_note = if found.is_empty() { reagent_note } else { None };
+    if found.is_empty() && reagent_note.is_none() {
+        reagent_note = Some(
+            "no WinRE or WinPE image found; install the Windows ADK or run on a machine with an \
+             intact recovery image"
+                .to_string(),
+        );
+    }
+    (found, reagent_note)
+}
+
+/// Discover rescue images on this machine. Enumeration needs elevation, so an
+/// unelevated call says so instead of claiming the image is missing.
+pub fn rescue_find() -> Value {
+    let (found, note) = discover_rescue_sources();
+    json!({
+        "count": found.len(),
+        "sources": found,
+        "note": note.unwrap_or_else(|| {
+            "best source first; run `rescue plan` to see the build steps".to_string()
+        }),
+    })
+}
+
+/// Build plan for a target. Pure: nothing is executed, and destructive steps are
+/// marked needs_confirmation.
+pub fn rescue_plan(target: &str, file: &str, drive: &str) -> Value {
+    let t = match target {
+        "boot-menu" | "boot_menu" | "bootmenu" => lifeboat_rescue::RescueTarget::BootMenu,
+        "iso" => lifeboat_rescue::RescueTarget::Iso {
+            file: file.to_string(),
+        },
+        "usb" => lifeboat_rescue::RescueTarget::Usb {
+            drive: drive.to_string(),
+        },
+        other => {
+            return json!({
+                "error": format!("unknown target '{other}': use boot-menu, iso or usb")
+            })
+        }
+    };
+    if matches!(t, lifeboat_rescue::RescueTarget::Usb { .. }) && drive.trim().is_empty() {
+        return json!({"error": "--target usb needs --drive <letter>"});
+    }
+    let (found, note) = discover_rescue_sources();
+    let mut plan = lifeboat_rescue::plan_rescue(&t, found.first());
+    if plan.source.is_none() {
+        if let Some(n) = note {
+            // Replace the generic "no image found" text with the real reason.
+            plan.warnings = vec![n];
+        }
+    }
+    json!({
+        "plan": plan,
+        "executed": false,
+        "note": "plan only: LifeboatCraft never writes the BCD store or reformats a USB \
+                 device without an explicit, confirmed call",
+    })
+}
+
+/// Stage the discovered image into `dir`. Copies a file; changes no boot config.
+pub fn rescue_stage(dir: &str) -> Value {
+    let (found, note) = discover_rescue_sources();
+    let Some(src) = found.first() else {
+        return json!({
+            "error": note.unwrap_or_else(|| "no WinRE or WinPE image found to stage".to_string())
+        });
+    };
+    match lifeboat_rescue::stage_image(src, Path::new(dir)) {
+        Ok(dest) => json!({
+            "staged": dest,
+            "source": src,
+            "bytes": std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(0),
+        }),
+        Err(e) => json!({"error": format!("staging failed: {e}")}),
+    }
+}
+
 fn image_system(
     out_dir: &Path,
     store_dir: &Path,
@@ -883,6 +1054,9 @@ fn tools_list() -> Value {
             {"name": "schedule_list", "description": "List scheduled tasks. Args: {}."},
             {"name": "schedule_rm", "description": "Remove a scheduled task. Args: {id, confirm}."},
             {"name": "schedule_run_due", "description": "Show due tasks, or with execute+confirm run them. Args: {execute?, confirm?}."},
+            {"name": "rescue_find", "description": "List usable WinRE/WinPE images (validates the WIM header). Args: {}."},
+            {"name": "rescue_plan", "description": "Print the rescue build plan for a target; executes nothing. Args: {target?, file?, drive?}."},
+            {"name": "rescue_stage", "description": "Copy the discovered image into a staging dir (no boot changes). Args: {dir, confirm}."},
         ]
     })
 }
@@ -915,6 +1089,8 @@ fn call_tool(name: &str, args: &Value) -> Value {
         "schedule.add",
         "schedule_rm",
         "schedule.rm",
+        "rescue_stage",
+        "rescue.stage",
     ];
     if NEEDS_CONFIRM.contains(&name) {
         if let Some(e) = need_confirm(args, name) {
@@ -1057,6 +1233,26 @@ fn call_tool(name: &str, args: &Value) -> Value {
                 }
             }
             schedule_run_due(execute)
+        }
+        "rescue_find" | "rescue.find" => rescue_find(),
+        "rescue_plan" | "rescue.plan" => {
+            let target = args
+                .get("target")
+                .and_then(|v| v.as_str())
+                .unwrap_or("boot-menu");
+            let file = args
+                .get("file")
+                .and_then(|v| v.as_str())
+                .unwrap_or("lifeboat-rescue.iso");
+            let drive = args.get("drive").and_then(|v| v.as_str()).unwrap_or("");
+            rescue_plan(target, file, drive)
+        }
+        "rescue_stage" | "rescue.stage" => {
+            let dir = args
+                .get("dir")
+                .and_then(|v| v.as_str())
+                .unwrap_or(r"C:\Lifeboat\Rescue");
+            rescue_stage(dir)
         }
         "repo_bundles" | "repo.bundles" => repo_bundles(),
         _ => lifeboat_core::dispatch(name),
@@ -1238,6 +1434,15 @@ fn main() {
         },
         Cmd::System { cmd } => match cmd {
             SystemCmd::Describe => print_json(&system_describe()),
+        },
+        Cmd::Rescue { cmd } => match cmd {
+            RescueCmd::Find => print_json(&rescue_find()),
+            RescueCmd::Plan {
+                target,
+                file,
+                drive,
+            } => print_json(&rescue_plan(&target, &file, &drive)),
+            RescueCmd::Stage { dir } => print_json(&rescue_stage(&dir)),
         },
         Cmd::Schedule { cmd } => match cmd {
             ScheduleCmd::Add {

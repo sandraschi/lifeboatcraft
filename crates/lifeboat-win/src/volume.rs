@@ -133,6 +133,34 @@ pub fn cluster_bytes(volume_root: &str) -> Result<u64, WinError> {
     Ok(spc as u64 * bps as u64)
 }
 
+/// Volume device paths of every mounted volume, including ones with no drive
+/// letter (recovery partitions). Works without elevation, which is what makes
+/// rescue discovery possible for a normal user.
+pub fn list_volumes() -> Result<Vec<String>, WinError> {
+    use windows_sys::Win32::Storage::FileSystem::{
+        FindFirstVolumeW, FindNextVolumeW, FindVolumeClose,
+    };
+    let mut out = Vec::new();
+    let mut buf = [0u16; 512];
+    let handle = unsafe { FindFirstVolumeW(buf.as_mut_ptr(), buf.len() as u32) };
+    if handle == INVALID_HANDLE_VALUE {
+        return Err(last_os_error("FindFirstVolumeW"));
+    }
+    loop {
+        let s = String::from_utf16_lossy(&buf);
+        let name = s.trim_end_matches('\0').to_string();
+        if !name.is_empty() {
+            out.push(name);
+        }
+        let ok = unsafe { FindNextVolumeW(handle, buf.as_mut_ptr(), buf.len() as u32) };
+        if ok == 0 {
+            break;
+        }
+    }
+    unsafe { FindVolumeClose(handle) };
+    Ok(out)
+}
+
 /// Total size in bytes of the volume. Recorded in block images so an export
 /// reproduces the source geometry instead of stopping at the last used cluster.
 pub fn volume_bytes(volume_root: &str) -> Result<u64, WinError> {

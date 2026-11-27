@@ -60,7 +60,8 @@ pub mod vss;
 pub use partition::{describe, DiskInfo, PartRole, PartitionInfo};
 pub use system::{describe_system, image_system, SystemImage, SystemPart};
 pub use volume::{
-    cluster_bytes, image_volume, normalize_volume, used_runs, MAX_IMAGE_BYTES_DEFAULT,
+    cluster_bytes, image_volume, list_volumes, normalize_volume, used_runs, volume_bytes,
+    MAX_IMAGE_BYTES_DEFAULT,
 };
 pub use vss::{VssClient, VssSnapshot, E_ACCESSDENIED};
 

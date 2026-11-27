@@ -2834,6 +2834,7 @@ dependencies = [
  "lifeboat-core",
  "lifeboat-image",
  "lifeboat-repo",
+ "lifeboat-rescue",
  "lifeboat-vhdx",
  "lifeboat-win",
  "serde",
