@@ -1,5 +1,21 @@
 # HANDOVER - lifeboatcraft
 
+- Status: Tier 3 chunk 14 done (2026-11-27). Tree green, 126 tests.
+- Exit evidence (live, Goliath, UNELEVATED):
+  - `image create` (dir with 50,015 bytes) -> `image restore-plan --to-file` ->
+    `image restore --to-file` -> byte-identical round-trip (roundtrip=True).
+  - `rescue boot-repair --windows W --esp S` -> NeedsConfirmation + bcdboot
+    `W:\Windows /s S: /f UEFI` as data; hostile `--windows 'C:\Windows'` rejected.
+  - MCP `image_restore_plan` returns plan JSON over stdio; no `image_restore`
+    execute tool exists by design (MCP plans, never performs).
+  - Unit: 5 restore tests (floor, round-trip, gate, guard, mixed-mode reject) +
+    1 boot-repair test (gated + validated).
+- Safety model: file restore is safe Rust and testable; volume restore re-checks
+  `guard_not_running_disk` in the engine and the CLI additionally requires
+  `--disk-id` == `--type-disk-id`. Restore to a real disk is Hyper-V/VHDX only.
+- Next: Tier 3 chunk 15 (automated Hyper-V restore-and-boot gate), then Tier 4.
+- Claim: released by this handover (Tier 3 chunk 14 closed).
+
 - Status: Tier 3 chunk 13 done (2026-11-27). Tree green, 120 tests.
 - Exit evidence (live, Goliath, UNELEVATED):
   - `rescue find` -> `\\?\Volume{8b99df36-...}\Recovery\WindowsRE\WinRE.wim`,

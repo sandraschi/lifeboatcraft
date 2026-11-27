@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-11-27 - Tier 3 chunk 14: restore engine + boot repair plan (126 tests)
+- `lifeboat-win::restore`: `plan_restore` (pure) + `restore_to_file` (safe Rust)
+  + `restore_to_volume` (running-disk guard; typed disk id required by callers).
+- `lifeboat-rescue::boot_repair_plan`: NeedsConfirmation + bcdboot as data.
+- CLI `image restore-plan|restore`, `rescue boot-repair`; MCP `image_restore_plan`
+  + `rescue_boot_repair` only (no execute path by design).
+- Live: file restore byte-identical round-trip; boot-repair plan correct.
+
 ## 2026-11-27 - Tier 3 chunk 13: WinRE discovery, validation, staging (120 tests)
 - `rescue find|plan|stage` (CLI + MCP `rescue_find`, `rescue_plan`, `rescue_stage`).
 - Discovery is driven by ReAgent.xml: the recorded partition offset is matched
