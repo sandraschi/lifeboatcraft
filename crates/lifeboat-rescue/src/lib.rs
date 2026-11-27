@@ -346,6 +346,51 @@ pub fn stage_image(source: &WinreSource, staging: &Path) -> std::io::Result<Path
     Ok(dest)
 }
 
+/// Boot repair plan after a restore: point the ESP at the restored Windows.
+/// Pure data, never executed here. Letters accept `C:`, `C` or `C:\` so the CLI
+/// can pass a bare letter; anything else is rejected before it can become a
+/// bcdboot argument.
+pub fn boot_repair_plan(windows_letter: &str, esp_letter: &str) -> Result<Vec<PlanStep>, String> {
+    fn letter(raw: &str, name: &str) -> Result<char, String> {
+        let t = raw.trim().to_ascii_uppercase();
+        let mut chars = t.chars();
+        let first = chars
+            .next()
+            .ok_or_else(|| std::format!("{name} drive must be a letter like C:, got {raw:?}"))?;
+        if !first.is_ascii_alphabetic() {
+            return Err(std::format!(
+                "{name} drive must be a letter like C:, got {raw:?}"
+            ));
+        }
+        let rest: String = chars.collect();
+        if !rest.is_empty() && rest != ":" && rest != ":\\" && rest != ":/" {
+            return Err(std::format!(
+                "{name} drive must be a letter like C:, got {raw:?}"
+            ));
+        }
+        Ok(first)
+    }
+    let w = letter(windows_letter, "windows")?;
+    let s = letter(esp_letter, "esp")?;
+    Ok(vec![
+        PlanStep::NeedsConfirmation {
+            what: std::format!(
+                "repair boot files: write {s}: bootloader pointing at {w}:\\Windows"
+            ),
+        },
+        PlanStep::RunCommand {
+            program: "bcdboot".to_string(),
+            args: vec![
+                std::format!("{w}:\\Windows"),
+                "/s".to_string(),
+                std::format!("{s}:"),
+                "/f".to_string(),
+                "UEFI".to_string(),
+            ],
+        },
+    ])
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
@@ -417,6 +462,19 @@ mod tests {
             r"\\?\Volume{8b99df36-e47e-4d21-8a14-ae0221a4f208}\Recovery\WindowsRE\WinRE.wim"
         );
         assert!(!p.to_string_lossy().contains(r"\\Recovery"));
+    }
+
+    #[test]
+    fn boot_repair_is_gated_and_validated() {
+        let steps = boot_repair_plan("C:", "S:").unwrap();
+        assert!(matches!(steps[0], PlanStep::NeedsConfirmation { .. }));
+        assert!(matches!(
+            &steps[1],
+            PlanStep::RunCommand { program, args }
+            if program == "bcdboot" && args[0] == r"C:\Windows" && args[2] == "S:"
+        ));
+        assert!(boot_repair_plan("C:\\Windows", "S:").is_err());
+        assert!(boot_repair_plan("C:", "esp").is_err());
     }
 
     #[test]

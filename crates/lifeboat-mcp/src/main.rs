@@ -214,6 +214,51 @@ enum ImageCmd {
         #[arg(long, default_value_t = String::new())]
         password_env: String,
     },
+    /// Show what a restore would write; touches nothing (Tier 3 chunk 14)
+    RestorePlan {
+        /// Image descriptor JSON
+        #[arg(long)]
+        image: PathBuf,
+        /// Chunk store directory
+        #[arg(long)]
+        store: PathBuf,
+        /// Target file (safe path: VHDX or raw file under test)
+        #[arg(long)]
+        to_file: Option<PathBuf>,
+        /// Raw device path (destructive; needs --disk-id + --type-disk-id + confirm)
+        #[arg(long)]
+        to_device: Option<String>,
+        /// Target disk id for --to-device
+        #[arg(long, default_value_t = String::new())]
+        disk_id: String,
+        /// Env var holding the store password (if encrypted)
+        #[arg(long, default_value_t = String::new())]
+        password_env: String,
+    },
+    /// Write an image back to a file or volume (Tier 3 chunk 14, gated)
+    Restore {
+        /// Image descriptor JSON
+        #[arg(long)]
+        image: PathBuf,
+        /// Chunk store directory
+        #[arg(long)]
+        store: PathBuf,
+        /// Target file (safe path: VHDX or raw file under test)
+        #[arg(long)]
+        to_file: Option<PathBuf>,
+        /// Raw device path (destructive; needs --disk-id + --type-disk-id + confirm)
+        #[arg(long)]
+        to_device: Option<String>,
+        /// Target disk id for --to-device
+        #[arg(long, default_value_t = String::new())]
+        disk_id: String,
+        /// Retype the disk id to prove intent (must equal --disk-id)
+        #[arg(long, default_value_t = String::new())]
+        type_disk_id: String,
+        /// Env var holding the store password (if encrypted)
+        #[arg(long, default_value_t = String::new())]
+        password_env: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -263,6 +308,15 @@ enum RescueCmd {
         /// Staging directory (default C:\Lifeboat\Rescue)
         #[arg(long, default_value_t = String::from(r"C:\Lifeboat\Rescue"))]
         dir: String,
+    },
+    /// Print the boot-repair steps for a restored Windows (plan only, Tier 3 chunk 14)
+    BootRepair {
+        /// Restored Windows drive letter (e.g. W)
+        #[arg(long)]
+        windows: String,
+        /// ESP drive letter (e.g. S)
+        #[arg(long)]
+        esp: String,
     },
 }
 
@@ -898,6 +952,109 @@ pub fn rescue_stage(dir: &str) -> Value {
     }
 }
 
+/// Boot-repair steps for a restored Windows. Plan only; nothing is executed.
+pub fn rescue_boot_repair(windows: &str, esp: &str) -> Value {
+    match lifeboat_rescue::boot_repair_plan(windows, esp) {
+        Ok(steps) => json!({
+            "steps": steps,
+            "executed": false,
+            "note": "plan only: run these from the rescue environment after the restore",
+        }),
+        Err(e) => json!({"error": e}),
+    }
+}
+
+fn restore_target_from(
+    to_file: Option<&Path>,
+    to_device: Option<&str>,
+    disk_id: &str,
+) -> Result<lifeboat_win::RestoreTarget, Value> {
+    match (to_file, to_device) {
+        (Some(p), None) => Ok(lifeboat_win::RestoreTarget::File {
+            path: p.to_path_buf(),
+        }),
+        (None, Some(dev)) => {
+            if disk_id.trim().is_empty() {
+                return Err(json!({"error": "--to-device needs --disk-id <id>"}));
+            }
+            Ok(lifeboat_win::RestoreTarget::Volume {
+                device: dev.to_string(),
+                disk_id: disk_id.to_string(),
+            })
+        }
+        (Some(_), Some(_)) => Err(json!({"error": "pass --to-file or --to-device, not both"})),
+        (None, None) => Err(json!({"error": "pass --to-file <path> or --to-device <path>"})),
+    }
+}
+
+/// Show what a restore would write; touches nothing.
+pub fn image_restore_plan(
+    image_path: &Path,
+    store_dir: &Path,
+    to_file: Option<&Path>,
+    to_device: Option<&str>,
+    disk_id: &str,
+    password_env: &str,
+) -> Value {
+    let image = match read_image_file(image_path) {
+        Ok(i) => i,
+        Err(e) => return json!({"error": e}),
+    };
+    let _store = match open_store(store_dir, password_env) {
+        Ok(s) => s,
+        Err(e) => return e,
+    };
+    let target = match restore_target_from(to_file, to_device, disk_id) {
+        Ok(t) => t,
+        Err(e) => return e,
+    };
+    match lifeboat_win::plan_restore(&image, &target) {
+        Ok(plan) => json!({"plan": plan, "executed": false}),
+        Err(e) => json!({"error": e.to_string()}),
+    }
+}
+
+/// Write an image back. File targets are safe; device targets need a typed disk
+/// id (typed twice on the CLI) plus the running-disk guard in the engine.
+pub fn image_restore(
+    image_path: &Path,
+    store_dir: &Path,
+    to_file: Option<&Path>,
+    to_device: Option<&str>,
+    disk_id: &str,
+    type_disk_id: &str,
+    password_env: &str,
+) -> Value {
+    let image = match read_image_file(image_path) {
+        Ok(i) => i,
+        Err(e) => return json!({"error": e}),
+    };
+    let store = match open_store(store_dir, password_env) {
+        Ok(s) => s,
+        Err(e) => return e,
+    };
+    match (to_file, to_device) {
+        (Some(p), None) => match lifeboat_win::restore_to_file(&image, &store, p) {
+            Ok(plan) => json!({"restored": plan.target_desc, "plan": plan}),
+            Err(e) => json!({"error": e.to_string()}),
+        },
+        (None, Some(dev)) => {
+            if disk_id.trim().is_empty() || type_disk_id.trim().is_empty() {
+                return json!({"error": "--to-device needs --disk-id and --type-disk-id"});
+            }
+            if disk_id.trim() != type_disk_id.trim() {
+                return json!({"error": "typed disk id does not match --disk-id; restore refused"});
+            }
+            match lifeboat_win::restore_to_volume(&image, &store, dev, disk_id.trim()) {
+                Ok(plan) => json!({"restored": plan.target_desc, "plan": plan}),
+                Err(e) => json!({"error": e.to_string()}),
+            }
+        }
+        (Some(_), Some(_)) => json!({"error": "pass --to-file or --to-device, not both"}),
+        (None, None) => json!({"error": "pass --to-file <path> or --to-device <path>"}),
+    }
+}
+
 fn image_system(
     out_dir: &Path,
     store_dir: &Path,
@@ -1057,6 +1214,8 @@ fn tools_list() -> Value {
             {"name": "rescue_find", "description": "List usable WinRE/WinPE images (validates the WIM header). Args: {}."},
             {"name": "rescue_plan", "description": "Print the rescue build plan for a target; executes nothing. Args: {target?, file?, drive?}."},
             {"name": "rescue_stage", "description": "Copy the discovered image into a staging dir (no boot changes). Args: {dir, confirm}."},
+            {"name": "rescue_boot_repair", "description": "Print boot-repair steps for a restored Windows; executes nothing. Args: {windows, esp}."},
+            {"name": "image_restore_plan", "description": "Show what a restore would write; touches nothing. Args: {image, store, to_file?, to_device?, disk_id?, password_env?}."},
         ]
     })
 }
@@ -1254,6 +1413,27 @@ fn call_tool(name: &str, args: &Value) -> Value {
                 .unwrap_or(r"C:\Lifeboat\Rescue");
             rescue_stage(dir)
         }
+        "rescue_boot_repair" | "rescue.boot_repair" => {
+            rescue_boot_repair(&arg_str(args, "windows", ""), &arg_str(args, "esp", ""))
+        }
+        "image_restore_plan" | "image.restore_plan" => {
+            let to_file = args
+                .get("to_file")
+                .and_then(|v| v.as_str())
+                .map(PathBuf::from);
+            image_restore_plan(
+                &PathBuf::from(arg_str(args, "image", ".")),
+                &PathBuf::from(arg_str(args, "store", ".")),
+                to_file.as_deref(),
+                args.get("to_device").and_then(|v| v.as_str()),
+                &arg_str(args, "disk_id", ""),
+                &arg_str(args, "password_env", ""),
+            )
+        }
+        // MCP plans restores but never executes them: a volume write from an
+        // agent session is outside the safety model, so this entry point is
+        // deliberately absent here. Use image_restore_plan, or run the CLI
+        // (`image restore`) interactively with a typed disk id.
         "repo_bundles" | "repo.bundles" => repo_bundles(),
         _ => lifeboat_core::dispatch(name),
     }
@@ -1427,6 +1607,38 @@ fn main() {
                 &password_env,
                 allow_large,
             )),
+            ImageCmd::RestorePlan {
+                image,
+                store,
+                to_file,
+                to_device,
+                disk_id,
+                password_env,
+            } => print_json(&image_restore_plan(
+                &image,
+                &store,
+                to_file.as_deref(),
+                to_device.as_deref(),
+                &disk_id,
+                &password_env,
+            )),
+            ImageCmd::Restore {
+                image,
+                store,
+                to_file,
+                to_device,
+                disk_id,
+                type_disk_id,
+                password_env,
+            } => print_json(&image_restore(
+                &image,
+                &store,
+                to_file.as_deref(),
+                to_device.as_deref(),
+                &disk_id,
+                &type_disk_id,
+                &password_env,
+            )),
         },
         Cmd::Volume { cmd } => match cmd {
             VolumeCmd::Snapshot { volume } => print_json(&volume_snapshot(&volume)),
@@ -1443,6 +1655,9 @@ fn main() {
                 drive,
             } => print_json(&rescue_plan(&target, &file, &drive)),
             RescueCmd::Stage { dir } => print_json(&rescue_stage(&dir)),
+            RescueCmd::BootRepair { windows, esp } => {
+                print_json(&rescue_boot_repair(&windows, &esp))
+            }
         },
         Cmd::Schedule { cmd } => match cmd {
             ScheduleCmd::Add {

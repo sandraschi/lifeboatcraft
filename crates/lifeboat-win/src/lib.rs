@@ -53,11 +53,13 @@ pub fn hr_to_err(op: &str, hr: i32) -> WinError {
 }
 
 pub mod partition;
+pub mod restore;
 pub mod system;
 pub mod volume;
 pub mod vss;
 
 pub use partition::{describe, DiskInfo, PartRole, PartitionInfo};
+pub use restore::{plan_restore, restore_to_file, restore_to_volume, RestorePlan, RestoreTarget};
 pub use system::{describe_system, image_system, SystemImage, SystemPart};
 pub use volume::{
     cluster_bytes, image_volume, list_volumes, normalize_volume, used_runs, volume_bytes,
