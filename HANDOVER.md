@@ -1,5 +1,26 @@
 # HANDOVER - lifeboatcraft
 
+- Status: Tier 3 chunk 13 done (2026-11-27). Tree green, 120 tests.
+- Exit evidence (live, Goliath, UNELEVATED):
+  - `rescue find` -> `\\?\Volume{8b99df36-...}\Recovery\WindowsRE\WinRE.wim`,
+    751,068,465 bytes, MSWIM header validated. No admin required.
+  - `rescue plan --target boot-menu` -> copy step plus bcdedit steps as data,
+    NeedsConfirmation ordered before any bcdedit call (test-asserted).
+  - `rescue stage` -> byte-exact copy in 840 ms (751,068,465 bytes).
+  - Elevated cross-check earlier in the session found the same image via
+    `\\?\GLOBALROOT\device\harddisk1\partition3\...` at the same size.
+- Design: discovery is driven by ReAgent.xml (partition offset + WinRE dir), not by
+  guessing drive letters. Two routes are tried: partition-matched GLOBALROOT
+  (elevation) and volume device paths from FindFirstVolumeW (no elevation).
+- Deliberate limits: nothing writes the BCD store, reformats a USB device or builds
+  an ISO. Those are emitted as plans with a confirmation gate, per the repo safety
+  rule that MCP plans and never executes restore/clone/boot changes.
+- Gotcha: `std::fs::copy` preserves Hidden+System, so the staged WinRE.wim needs
+  `Get-Item -Force` to see. Faithful copy; not a defect.
+- Next: Tier 3 chunk 14 (restore engine: write an image back to a target volume or
+  VHDX, then boot repair), then the automated Hyper-V restore-and-boot gate.
+- Claim: released by this handover (Tier 3 chunk 13 closed).
+
 - Status: Tier 2 elevated proof PASSED (2026-11-27). Tree green, 110 tests.
 - Exit evidence (real hardware, elevated, Goliath):
   - VSS snapshot of C: returned `\\?\GLOBALROOT\Device\HarddiskVolumeShadowCopy8`;

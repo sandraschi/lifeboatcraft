@@ -1,5 +1,17 @@
 # Changelog
 
+## 2026-11-27 - Tier 3 chunk 13: WinRE discovery, validation, staging (120 tests)
+- `rescue find|plan|stage` (CLI + MCP `rescue_find`, `rescue_plan`, `rescue_stage`).
+- Discovery is driven by ReAgent.xml: the recorded partition offset is matched
+  against our own partition enumeration (GLOBALROOT path, needs elevation), and
+  every volume device path is also tried (no elevation, the normal-user route).
+- WIM validation requires the MSWIM magic and a 32 MiB floor, so a truncated
+  download cannot pass as bootable media.
+- Plans are data: bcdedit/oscdimg/format steps are emitted, never executed, and
+  destructive steps are NeedsConfirmation ordered before any bcdedit call.
+- Live: found the real 751,068,465-byte WinRE.wim unelevated and staged it
+  byte-exact. `lifeboat-win::list_volumes` added for drive-letterless volumes.
+
 ## 2026-11-27 - Tier 2 elevated proof passed (110 tests)
 - Elevated end-to-end proof on real hardware: VSS snapshot -> allocation bitmap ->
   chunk store -> verify -> VHDX export -> mount -> 13/13 files SHA-256 identical,
