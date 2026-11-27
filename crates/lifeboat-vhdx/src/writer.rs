@@ -197,7 +197,16 @@ pub fn export_image(
             "virtual size {max_end} exceeds cap {max_bytes}"
         )));
     }
-    let virtual_size = align_up(max_end, BLOCK_BYTES).max(VIRTUAL_SIZE_MIN);
+    // A volume image must reproduce the source geometry, not stop at the last
+    // allocated cluster: the tail of a volume is usually free, and a VHDX
+    // smaller than the filesystem's own size will not mount.
+    let floor = image.header.source_bytes.unwrap_or(0);
+    let virtual_size = align_up(max_end.max(floor), BLOCK_BYTES).max(VIRTUAL_SIZE_MIN);
+    if virtual_size > max_bytes {
+        return Err(VhdxError::HostileInput(std::format!(
+            "virtual size {virtual_size} (source volume) exceeds cap {max_bytes}"
+        )));
+    }
     let nblocks = virtual_size / BLOCK_BYTES;
 
     // 2. Block assembly: 1 MiB buffer + sector bitmap per block.
@@ -506,6 +515,25 @@ mod tests {
         ];
         header.chunk_count = chunks.len() as u32;
         (dir, store, lifeboat_image::ImageFile { header, chunks })
+    }
+
+    #[test]
+    fn export_honors_source_volume_size() {
+        // Regression: sizing the VHDX from the highest allocated cluster
+        // truncated a 400 MB volume to 134 MiB because its tail was free, and
+        // NTFS then refuses to mount it. source_bytes is the floor.
+        let (dir, store, mut image) = fixture_image("floor");
+        image.header.source_bytes = Some(64 * 1024 * 1024);
+        let out = dir.join("floor.vhdx");
+        let stats = export_image(&image, &store, &out, EXPORT_SIZE_CAP_DEFAULT).unwrap();
+        assert_eq!(stats.virtual_bytes, 64 * 1024 * 1024);
+        // The metadata region carries the same number as a little-endian u64.
+        let data = std::fs::read(&out).unwrap();
+        let needle = (64u64 * 1024 * 1024).to_le_bytes();
+        assert!(
+            data.windows(8).any(|w| w == needle),
+            "virtual size not written into the VHDX metadata"
+        );
     }
 
     #[test]

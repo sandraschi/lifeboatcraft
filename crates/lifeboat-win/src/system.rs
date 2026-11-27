@@ -98,6 +98,9 @@ fn image_raw_range(
         chunk_count: 0,
         source_volume: Some(source_label.to_string()),
         cluster_bytes: Some(4096),
+        // Chunks carry disk-absolute LCNs, so the extent end is the floor an
+        // export must not go below (a free tail would otherwise truncate it).
+        source_bytes: Some(offset.saturating_add(len)),
         encrypted: store.is_encrypted(),
     };
     if chunks.len() > 16_000_000 {

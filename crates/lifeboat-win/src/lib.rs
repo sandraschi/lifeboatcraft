@@ -39,11 +39,16 @@ impl std::fmt::Display for WinError {
 }
 
 /// Map an HRESULT to WinError (E_ACCESSDENIED becomes AccessDenied).
+/// Prints the value as u32 so the sign bit is never lost when reading logs.
 pub fn hr_to_err(op: &str, hr: i32) -> WinError {
     if hr == vss::E_ACCESSDENIED {
         WinError::AccessDenied
     } else {
-        WinError::Com(std::format!("{op} failed: HRESULT 0x{hr:08X}"))
+        WinError::Com(std::format!(
+            "{op} failed: HRESULT 0x{:08X} (dec {})",
+            hr as u32,
+            hr
+        ))
     }
 }
 

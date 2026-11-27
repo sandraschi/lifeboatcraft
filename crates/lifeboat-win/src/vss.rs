@@ -28,6 +28,19 @@ use crate::{hr_to_err, WinError};
 pub const S_OK: HRESULT = 0;
 pub const S_FALSE: HRESULT = 1;
 pub const E_ACCESSDENIED: HRESULT = 0x80070005u32 as i32;
+/// VSS success codes (severity bit 0). Async methods may return these instead
+/// of S_OK when they complete synchronously. They are NOT errors, and the
+/// async out-parameter is usually null when they are returned.
+pub const VSS_S_ASYNC_PENDING: HRESULT = 0x0004_2309;
+pub const VSS_S_ASYNC_FINISHED: HRESULT = 0x0004_230A;
+pub const VSS_S_ASYNC_CANCELLED: HRESULT = 0x0004_230B;
+
+/// `FAILED(hr)` from the Windows SDK: only a negative HRESULT is an error.
+/// Using `hr != S_OK` here is a bug: it turns VSS_S_ASYNC_FINISHED into a
+/// spurious failure (observed live 2026-11-26 on GatherWriterMetadata).
+pub const fn failed(hr: HRESULT) -> bool {
+    hr < 0
+}
 const INFINITE: u32 = 0xFFFF_FFFF;
 pub const VSS_CTX_BACKUP: i32 = 0;
 pub const VSS_BT_FULL: i32 = 1;
@@ -349,19 +362,27 @@ impl VssClient {
     }
 
     fn check(&self, op: &str, hr: HRes) -> Result<(), WinError> {
-        if hr == S_OK || hr == S_FALSE {
-            Ok(())
-        } else {
+        // Only a negative HRESULT is a failure. VSS success codes such as
+        // VSS_S_ASYNC_FINISHED (0x0004230A) are non-negative and must pass.
+        if failed(hr) {
             Err(hr_to_err(op, hr))
+        } else {
+            Ok(())
         }
     }
 
     unsafe fn wait_async(&self, op: &str, async_ptr: *mut c_void) -> Result<(), WinError> {
         unsafe {
+            // A null out-parameter means the operation already completed
+            // synchronously (the method returned VSS_S_ASYNC_FINISHED or
+            // VSS_S_ASYNC_CANCELLED): there is nothing to wait for.
+            if async_ptr.is_null() {
+                return Ok(());
+            }
             let a = async_ptr as *mut IVssAsync;
             let vtbl = &*((*a).lpVtbl);
             let hr = (vtbl.Wait)(a, INFINITE);
-            if hr != S_OK && hr != S_FALSE {
+            if failed(hr) {
                 (vtbl.Release)(a);
                 return Err(hr_to_err(&std::format!("{op} Wait"), hr));
             }
@@ -369,8 +390,12 @@ impl VssClient {
             let mut reserved: i32 = 0;
             let hr = (vtbl.QueryStatus)(a, &mut result, &mut reserved);
             (vtbl.Release)(a);
-            self.check(&std::format!("{op} QueryStatus"), hr)?;
-            self.check(op, result)?;
+            if failed(hr) {
+                return Err(hr_to_err(&std::format!("{op} QueryStatus"), hr));
+            }
+            if failed(result) {
+                return Err(hr_to_err(op, result));
+            }
             Ok(())
         }
     }
@@ -404,7 +429,7 @@ impl VssClient {
             // no components are selected: the coordinator tracks VSS state.
             let mut async_ptr: *mut c_void = std::ptr::null_mut();
             let hr = (vtbl.GatherWriterMetadata)(self.bc, &mut async_ptr);
-            if hr != S_OK {
+            if failed(hr) {
                 self.abort();
                 return Err(hr_to_err("GatherWriterMetadata", hr));
             }
@@ -420,13 +445,13 @@ impl VssClient {
             let wvol = wide(volume);
             let mut snap_id = GUID_NULL;
             let hr = (vtbl.AddToSnapshotSet)(self.bc, wide_ptr(&wvol), GUID_NULL, &mut snap_id);
-            if hr != S_OK {
+            if failed(hr) {
                 self.abort();
                 return Err(hr_to_err("AddToSnapshotSet", hr));
             }
             let mut async_ptr: *mut c_void = std::ptr::null_mut();
             let hr = (vtbl.PrepareForBackup)(self.bc, &mut async_ptr);
-            if hr != S_OK {
+            if failed(hr) {
                 self.abort();
                 return Err(hr_to_err("PrepareForBackup", hr));
             }
@@ -436,7 +461,7 @@ impl VssClient {
             }
             let mut async_ptr: *mut c_void = std::ptr::null_mut();
             let hr = (vtbl.DoSnapshotSet)(self.bc, &mut async_ptr);
-            if hr != S_OK {
+            if failed(hr) {
                 self.abort();
                 return Err(hr_to_err("DoSnapshotSet", hr));
             }
@@ -446,7 +471,7 @@ impl VssClient {
             }
             let mut props: VssSnapshotProp = std::mem::zeroed();
             let hr = (vtbl.GetSnapshotProperties)(self.bc, snap_id, &mut props);
-            if hr != S_OK {
+            if failed(hr) {
                 self.abort();
                 return Err(hr_to_err("GetSnapshotProperties", hr));
             }
@@ -548,7 +573,7 @@ impl VssSnapshot {
                 &mut deleted,
                 &mut nondeleted,
             );
-            if hr == S_OK || hr == S_FALSE {
+            if !failed(hr) {
                 Ok(())
             } else {
                 Err(hr_to_err("DeleteSnapshots", hr))
@@ -568,6 +593,22 @@ impl Drop for VssSnapshot {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vss_success_codes_are_not_failures() {
+        // Regression for the live bug of 2026-11-26: GatherWriterMetadata
+        // returned VSS_S_ASYNC_FINISHED (0x0004230A) because the operation
+        // completed synchronously, and `hr != S_OK` reported it as an error.
+        assert_eq!(VSS_S_ASYNC_FINISHED as u32, 0x0004_230A);
+        assert!(!failed(S_OK));
+        assert!(!failed(S_FALSE));
+        assert!(!failed(VSS_S_ASYNC_PENDING));
+        assert!(!failed(VSS_S_ASYNC_FINISHED));
+        assert!(!failed(VSS_S_ASYNC_CANCELLED));
+        // Real failures are negative.
+        assert!(failed(E_ACCESSDENIED));
+        assert!(failed(0x8004_2302u32 as i32));
+    }
 
     #[test]
     fn vtbl_layout_spot_check() {

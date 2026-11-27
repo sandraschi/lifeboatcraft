@@ -11,8 +11,8 @@ use std::ffi::c_void;
 use windows_sys::Win32::Foundation::{GENERIC_READ, HANDLE, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::Storage::FileSystem::{CreateFileW, ReadFile};
 use windows_sys::Win32::Storage::FileSystem::{
-    GetDiskFreeSpaceW, SetFilePointerEx, FILE_BEGIN, FILE_SHARE_READ, FILE_SHARE_WRITE,
-    OPEN_EXISTING,
+    GetDiskFreeSpaceExW, GetDiskFreeSpaceW, SetFilePointerEx, FILE_BEGIN, FILE_SHARE_READ,
+    FILE_SHARE_WRITE, OPEN_EXISTING,
 };
 use windows_sys::Win32::System::Ioctl::{FSCTL_GET_VOLUME_BITMAP, STARTING_LCN_INPUT_BUFFER};
 use windows_sys::Win32::System::IO::DeviceIoControl;
@@ -133,6 +133,20 @@ pub fn cluster_bytes(volume_root: &str) -> Result<u64, WinError> {
     Ok(spc as u64 * bps as u64)
 }
 
+/// Total size in bytes of the volume. Recorded in block images so an export
+/// reproduces the source geometry instead of stopping at the last used cluster.
+pub fn volume_bytes(volume_root: &str) -> Result<u64, WinError> {
+    let w = wide(volume_root);
+    let (mut free_to_caller, mut total, mut total_free) = (0u64, 0u64, 0u64);
+    let ok = unsafe {
+        GetDiskFreeSpaceExW(w.as_ptr(), &mut free_to_caller, &mut total, &mut total_free)
+    };
+    if ok == 0 || total == 0 {
+        return Err(WinError::Io("GetDiskFreeSpaceExW failed".to_string()));
+    }
+    Ok(total)
+}
+
 /// Parse one VOLUME_BITMAP_BUFFER payload into allocated LCNs.
 /// Layout: i64 StartingLcn, i64 BitmapSize, then ceil(BitmapSize/8) bytes, LSB-first.
 pub fn parse_bitmap_buffer(start_lcn: u64, bitmap_size: u64, bytes: &[u8]) -> Vec<u64> {
@@ -192,10 +206,27 @@ pub fn used_runs(volume: &str) -> Result<Vec<(u64, u64)>, WinError> {
     let vol = VolumeHandle::open(&wpath)?;
     let mut start: i64 = 0;
     let mut all: Vec<u64> = Vec::new();
+    // FSCTL_GET_VOLUME_BITMAP returns ERROR_MORE_DATA (234) whenever the volume
+    // has more clusters than fit in the output buffer; lpBytesReturned then
+    // carries the size the driver wants. That is not a failure, it is the
+    // documented "ask for more", so the buffer grows and the same LCN retries.
+    const ERROR_MORE_DATA: i32 = 234;
+    // Size the buffer from the volume geometry up front. A fixed 64 MiB ceiling
+    // is not enough for a 2 TB volume at 4 KiB clusters (needs ~64 MiB of bitmap
+    // plus header) and a 20 TB volume needs ~640 MiB: the requirement scales
+    // with volume size, so the cap is derived, not hardcoded.
+    let bitmap_for = |total_bytes: u64, cbytes: u64| -> usize {
+        let clusters = total_bytes / cbytes.max(1) + 1;
+        (16 + (clusters.div_ceil(8)) as usize).min(1 << 30)
+    };
+    let mut cap = match (volume_bytes(&root), cluster_bytes(&root)) {
+        (Ok(total), Ok(cbytes)) => bitmap_for(total, cbytes) + (1024 * 1024),
+        _ => 16 + 65536,
+    };
+    let max_bitmap_bytes = cap.saturating_mul(2).max(1 << 20);
     loop {
         let input = STARTING_LCN_INPUT_BUFFER { StartingLcn: start };
-        // 16-byte header + 64 KiB of bitmap per call.
-        let mut out = vec![0u8; 16 + 65536];
+        let mut out = vec![0u8; cap];
         let mut returned: u32 = 0;
         let ok = unsafe {
             DeviceIoControl(
@@ -210,6 +241,18 @@ pub fn used_runs(volume: &str) -> Result<Vec<(u64, u64)>, WinError> {
             )
         };
         if ok == 0 {
+            let err = std::io::Error::last_os_error();
+            if err.raw_os_error() == Some(ERROR_MORE_DATA) {
+                let want = returned as usize;
+                let next = if want > cap { want } else { cap * 2 };
+                if next <= cap || next > max_bitmap_bytes {
+                    return Err(WinError::Io(std::format!(
+                        "volume bitmap needs {next} bytes (limit {max_bitmap_bytes})"
+                    )));
+                }
+                cap = next;
+                continue;
+            }
             return Err(last_os_error("FSCTL_GET_VOLUME_BITMAP"));
         }
         if returned < 16 {
@@ -230,7 +273,7 @@ pub fn used_runs(volume: &str) -> Result<Vec<(u64, u64)>, WinError> {
             &out[16..16 + need],
         ));
         start = resp_start + count;
-        if (need as u32) < 65536 {
+        if 16 + need < cap {
             break;
         }
     }
@@ -341,6 +384,7 @@ fn image_open_snapshot(
         chunk_count: 0,
         source_volume: Some(root.to_string()),
         cluster_bytes: Some(cbytes as u32),
+        source_bytes: volume_bytes(root).ok(),
         encrypted: store.is_encrypted(),
     };
     if chunks.len() > 16_000_000 {
