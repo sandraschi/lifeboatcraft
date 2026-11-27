@@ -1,5 +1,35 @@
 # HANDOVER - lifeboatcraft
 
+- Status: Tier 2 elevated proof PASSED (2026-11-27). Tree green, 110 tests.
+- Exit evidence (real hardware, elevated, Goliath):
+  - VSS snapshot of C: returned `\\?\GLOBALROOT\Device\HarddiskVolumeShadowCopy8`;
+    shadow count unchanged after exit (non-persistent cleanup verified).
+  - Live bitmap of the 2 TB C: volume: 467,158,326 allocated clusters, 20 runs, ~19 s.
+  - 400 MB NTFS VHDX -> `image from-volume`: 68 chunks, `source_bytes` recorded.
+  - `image check`: 68 chunks, 69,005,382 bytes re-hashed, ok=true.
+  - `image export`: 418,381,824 virtual bytes (399 MiB, matches source), 76 MB on disk.
+  - Exported VHDX attached: MBR partition table, NTFS, size 418,312,192 = source exactly,
+    health=Healthy, label correct.
+  - **13/13 files SHA-256 identical (12 unique 2 MB random blobs + note.txt), 0 mismatch.**
+  - `chkdsk /scan` exit 0, "No further action is required", 0 KB bad sectors.
+- Bugs found and fixed by that run (commit 7907d41):
+  1. VSS: `GatherWriterMetadata` returns `VSS_S_ASYNC_FINISHED` (0x0004230A), a success
+     code, and `hr != S_OK` reported it as a failure. Now tests `hr < 0` (`FAILED`) and
+     skips `Wait` on a null async out-param.
+  2. Bitmap: `ERROR_MORE_DATA` (234) is the documented "buffer too small, here is the
+     size" reply, not an error; buffer is now sized from volume geometry (a fixed 64 MiB
+     ceiling was 16 KiB short on 2 TB).
+  3. Export: a VHDX sized from the highest allocated cluster truncates any volume whose
+     tail is free (400 MB volume became 134 MiB, unmountable). `source_bytes` is now in
+     the descriptor and is the virtual-size floor.
+- Known observations, not defects:
+  - 67 data chunks produced 66 present blocks: chunk-to-block is many-to-one and the
+    merge is exercised; content verified identical, so it is correct for this geometry.
+  - Unelevated `system describe` returns AccessDenied; enumeration needs backup privilege.
+- Next: Tier 3 (WinRE rescue media, restore + boot repair, Hyper-V boot gate).
+  Restore testing must use Hyper-V VMs or VHDX, never a real disk.
+- Claim: released by this handover (Tier 2 closed).
+
 - Status: Tier 2 chunk 12 done (2026-11-25). Tree green, 107 tests.
 - Exit evidence: synthetic-layout parse matches real struct offsets; role classification
   covered; live paths fail clean without elevation; confirm gates cover new tools.

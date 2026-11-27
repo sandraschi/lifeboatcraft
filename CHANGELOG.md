@@ -1,5 +1,22 @@
 # Changelog
 
+## 2026-11-27 - Tier 2 elevated proof passed (110 tests)
+- Elevated end-to-end proof on real hardware: VSS snapshot -> allocation bitmap ->
+  chunk store -> verify -> VHDX export -> mount -> 13/13 files SHA-256 identical,
+  `chkdsk /scan` exit 0, exported NTFS size equals the source exactly.
+- Fixed: VSS treated `VSS_S_ASYNC_FINISHED` (0x0004230A), a success code, as a failure
+  because it tested `hr != S_OK` instead of `FAILED(hr)`. Also skips `Wait` when the
+  async out-parameter is null (synchronous completion).
+- Fixed: `FSCTL_GET_VOLUME_BITMAP` returns `ERROR_MORE_DATA` (234) when the buffer is
+  small; that is the documented "ask for more", not an error. The buffer is now sized
+  from volume geometry instead of a fixed 64 MiB ceiling, which was 16 KiB short on a
+  2 TB volume.
+- Fixed: VHDX export sized the virtual disk from the highest allocated cluster, which
+  truncated any volume whose tail is free (a 400 MB volume exported as 134 MiB and
+  would not mount). `source_bytes` is now recorded in block-image descriptors and is
+  the virtual-size floor.
+- Regression tests: VSS success codes are not failures; export honors `source_bytes`.
+
 ## 2026-11-25 - Tier 2 chunk 12: system image discovery + imaging (107 tests)
 - GPT/MBR partition enumeration, ESP/MSR/Windows/Recovery classification, drive-letter
   mapping via volume extents, system-disk detection. Tested on synthetic layouts.
