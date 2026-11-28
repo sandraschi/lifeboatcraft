@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026-11-29 - Tier 3 CLOSED: Hyper-V gate live proof passed (134 tests)
+- Elevated run on Goliath: VSS image of a 400 MB NTFS volume (50 chunks) ->
+  export -> throwaway Gen1 VM reached `Running`, heartbeat `No Contact`
+  (expected, no OS), `vm_removed: True`, no leftovers, everything cleaned.
+- Fix: gate report parser now extracts the trailing JSON object instead of a
+  decoy event string (regression tested).
+- Tier 3 done: WinRE discovery/staging/plan, restore engine, boot-repair plan,
+  Hyper-V gate. ISO/USB execution stays plan-only by design.
+
 ## 2026-11-28 - Tier 3 chunk 15: Hyper-V gate code done, live proof pending (133 tests)
 - `lifeboat-rescue::bootgate` + CLI `rescue boot-gate` (`--execute` runs,
   otherwise plan only) + MCP `rescue_boot_gate_plan`. Restores via export to a

@@ -1069,21 +1069,32 @@ pub fn rescue_boot_gate(
         Ok(o) => {
             let stdout = String::from_utf8_lossy(&o.stdout).to_string();
             let stderr = String::from_utf8_lossy(&o.stderr).to_string();
-            let report: Value = stdout
-                .lines()
-                .rev()
-                .find_map(|l| serde_json::from_str::<Value>(l.trim()).ok())
-                .unwrap_or(Value::Null);
             json!({
                 "vhdx": plan.config.vhdx_path,
                 "vm": plan.config.vm_name,
                 "exit": o.status.code(),
-                "report": report,
+                "report": extract_gate_report(&stdout),
                 "raw_tail": stdout.lines().rev().take(30).collect::<Vec<_>>(),
                 "stderr_tail": stderr.lines().rev().take(10).collect::<Vec<_>>(),
             })
         }
         Err(e) => json!({"error": std::format!("cannot launch powershell: {e}")}),
+    }
+}
+
+/// Pull the trailing JSON object out of gate stdout. The script prints event
+/// lines first (one of which, `"vm_removed: True"`, is itself valid JSON as a
+/// bare string), so scanning for the last parseable line grabs the wrong thing.
+/// The report object is the final `{`...`}` block instead.
+pub fn extract_gate_report(stdout: &str) -> Value {
+    let lines: Vec<&str> = stdout.lines().collect();
+    let start = lines.iter().rposition(|l| l.trim() == "{");
+    let end = lines.iter().rposition(|l| l.trim() == "}");
+    match (start, end) {
+        (Some(s), Some(e)) if e >= s => {
+            serde_json::from_str::<Value>(&lines[s..=e].join("\n")).unwrap_or(Value::Null)
+        }
+        _ => Value::Null,
     }
 }
 
@@ -2256,6 +2267,26 @@ mod tests {
             Some(false),
             "{r3}"
         );
+    }
+
+    #[test]
+    fn gate_report_skips_decoy_event_strings() {
+        // Live shape: event lines, then the JSON object. One event line is
+        // itself valid JSON (a bare string); the extractor must return the
+        // object, not the decoy.
+        let out = "state: Running\n\"vm_removed: True\"\n{\n  \"end_state\": \"Running\",\n  \"vm_removed\": true\n}\n";
+        let r = extract_gate_report(out);
+        assert_eq!(
+            r.get("end_state").and_then(|v| v.as_str()),
+            Some("Running"),
+            "{r}"
+        );
+        assert_eq!(
+            r.get("vm_removed").and_then(|v| v.as_bool()),
+            Some(true),
+            "{r}"
+        );
+        assert!(extract_gate_report("no json here").is_null());
     }
 
     #[test]
