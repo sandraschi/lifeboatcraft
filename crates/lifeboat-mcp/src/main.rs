@@ -75,7 +75,7 @@ enum Cmd {
         #[command(subcommand)]
         cmd: RescueCmd,
     },
-    /// MCP stdio server (MCP 2024-11-05, stdout = pure JSON-RPC)
+    /// MCP stdio server (MCP 2026-07-28, stdout = pure JSON-RPC)
     Mcp,
 }
 
@@ -1604,7 +1604,7 @@ fn run_mcp_stdio() {
         let resp = match method {
             "initialize" => json!({
                 "jsonrpc": "2.0", "id": id,
-                "result": {"protocolVersion": "2024-11-05", "serverInfo": {"name": "lifeboat-mcp", "version": env!("CARGO_PKG_VERSION")}}
+                "result": {"protocolVersion": "2026-07-28", "capabilities": {"tools": {}}, "serverInfo": {"name": "lifeboat-mcp", "version": env!("CARGO_PKG_VERSION")}}
             }),
             "tools/list" => json!({"jsonrpc": "2.0", "id": id, "result": tools_list()}),
             "tools/call" => {
