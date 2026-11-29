@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-11-29 - Tier 4 chunk 16: clone + delta re-clone, live proof passed (137 tests)
+- `clone plan|apply` (VSS source, `--delta`, file or guarded device targets);
+  MCP `clone_plan` only. Live: full clone 50.1 MB; 1-file change -> delta
+  skipped 12.1 MB; no-change delta skipped 93% (hash-equality content proof).
+
 ## 2026-11-29 - Tier 3 CLOSED: Hyper-V gate live proof passed (134 tests)
 - Elevated run on Goliath: VSS image of a 400 MB NTFS volume (50 chunks) ->
   export -> throwaway Gen1 VM reached `Running`, heartbeat `No Contact`
