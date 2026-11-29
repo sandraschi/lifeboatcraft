@@ -52,12 +52,16 @@ pub fn hr_to_err(op: &str, hr: i32) -> WinError {
     }
 }
 
+pub mod clone;
 pub mod partition;
 pub mod restore;
 pub mod system;
 pub mod volume;
 pub mod vss;
 
+pub use clone::{
+    clone_to_file, clone_to_volume, piece_unchanged, plan_clone, CloneReport, CloneTarget,
+};
 pub use partition::{describe, DiskInfo, PartRole, PartitionInfo};
 pub use restore::{plan_restore, restore_to_file, restore_to_volume, RestorePlan, RestoreTarget};
 pub use system::{describe_system, image_system, SystemImage, SystemPart};

@@ -75,6 +75,11 @@ enum Cmd {
         #[command(subcommand)]
         cmd: RescueCmd,
     },
+    /// Disk/partition clone, live via VSS, with delta re-clone (Tier 4 chunk 16)
+    Clone {
+        #[command(subcommand)]
+        cmd: CloneCmd,
+    },
     /// MCP stdio server (MCP 2026-07-28, stdout = pure JSON-RPC)
     Mcp,
 }
@@ -285,6 +290,49 @@ enum VolumeCmd {
 enum SystemCmd {
     /// Show disks, partitions and roles (needs elevation for handles)
     Describe,
+}
+
+#[derive(Subcommand)]
+enum CloneCmd {
+    /// Show what a clone would copy; touches nothing (Tier 4 chunk 16)
+    Plan {
+        /// Source drive root, e.g. Q: (needs elevation to read)
+        #[arg(long)]
+        source: String,
+        /// Target file (safe path: VHDX or raw file under test)
+        #[arg(long)]
+        to_file: Option<PathBuf>,
+        /// Raw device path (destructive; needs --disk-id)
+        #[arg(long)]
+        to_device: Option<String>,
+        /// Target disk id for --to-device
+        #[arg(long, default_value_t = String::new())]
+        disk_id: String,
+        /// Only copy changed pieces (target is re-read and compared)
+        #[arg(long, default_value_t = false)]
+        delta: bool,
+    },
+    /// Copy a volume's used blocks to a file or device (Tier 4 chunk 16, gated)
+    Apply {
+        /// Source drive root, e.g. Q: (needs elevation to read)
+        #[arg(long)]
+        source: String,
+        /// Target file (safe path: VHDX or raw file under test)
+        #[arg(long)]
+        to_file: Option<PathBuf>,
+        /// Raw device path (destructive; needs --disk-id + --type-disk-id)
+        #[arg(long)]
+        to_device: Option<String>,
+        /// Target disk id for --to-device
+        #[arg(long, default_value_t = String::new())]
+        disk_id: String,
+        /// Retype the disk id to prove intent (must equal --disk-id)
+        #[arg(long, default_value_t = String::new())]
+        type_disk_id: String,
+        /// Only rewrite changed pieces (target is re-read and compared)
+        #[arg(long, default_value_t = false)]
+        delta: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1189,6 +1237,80 @@ pub fn image_restore(
     }
 }
 
+/// Clone target shared by plan and apply.
+fn clone_target_from(
+    to_file: Option<&Path>,
+    to_device: Option<&str>,
+    disk_id: &str,
+) -> Result<lifeboat_win::CloneTarget, Value> {
+    match (to_file, to_device) {
+        (Some(p), None) => Ok(lifeboat_win::CloneTarget::File {
+            path: p.to_path_buf(),
+        }),
+        (None, Some(dev)) => {
+            if disk_id.trim().is_empty() {
+                return Err(json!({"error": "--to-device needs --disk-id <id>"}));
+            }
+            Ok(lifeboat_win::CloneTarget::Volume {
+                device: dev.to_string(),
+                disk_id: disk_id.to_string(),
+            })
+        }
+        (Some(_), Some(_)) => Err(json!({"error": "pass --to-file or --to-device, not both"})),
+        (None, None) => Err(json!({"error": "pass --to-file <path> or --to-device <path>"})),
+    }
+}
+
+/// Show what a clone would copy; touches nothing.
+pub fn clone_plan(
+    source: &str,
+    to_file: Option<&Path>,
+    to_device: Option<&str>,
+    disk_id: &str,
+    delta: bool,
+) -> Value {
+    let target = match clone_target_from(to_file, to_device, disk_id) {
+        Ok(t) => t,
+        Err(e) => return e,
+    };
+    match lifeboat_win::plan_clone(source, &target, delta) {
+        Ok(plan) => json!({"plan": plan, "executed": false}),
+        Err(e) => json!({"error": e.to_string()}),
+    }
+}
+
+/// Copy a volume's used blocks. File targets are safe; device targets need a
+/// typed disk id (typed twice on the CLI) plus the running-disk guard.
+pub fn clone_apply(
+    source: &str,
+    to_file: Option<&Path>,
+    to_device: Option<&str>,
+    disk_id: &str,
+    type_disk_id: &str,
+    delta: bool,
+) -> Value {
+    match (to_file, to_device) {
+        (Some(p), None) => match lifeboat_win::clone_to_file(source, p, delta) {
+            Ok(report) => json!({"cloned": report.target_desc, "report": report}),
+            Err(e) => json!({"error": e.to_string()}),
+        },
+        (None, Some(dev)) => {
+            if disk_id.trim().is_empty() || type_disk_id.trim().is_empty() {
+                return json!({"error": "--to-device needs --disk-id and --type-disk-id"});
+            }
+            if disk_id.trim() != type_disk_id.trim() {
+                return json!({"error": "typed disk id does not match --disk-id; clone refused"});
+            }
+            match lifeboat_win::clone_to_volume(source, dev, disk_id.trim(), delta) {
+                Ok(report) => json!({"cloned": report.target_desc.clone(), "report": report}),
+                Err(e) => json!({"error": e.to_string()}),
+            }
+        }
+        (Some(_), Some(_)) => json!({"error": "pass --to-file or --to-device, not both"}),
+        (None, None) => json!({"error": "pass --to-file <path> or --to-device <path>"}),
+    }
+}
+
 fn image_system(
     out_dir: &Path,
     store_dir: &Path,
@@ -1350,6 +1472,7 @@ fn tools_list() -> Value {
             {"name": "rescue_stage", "description": "Copy the discovered image into a staging dir (no boot changes). Args: {dir, confirm}."},
             {"name": "rescue_boot_repair", "description": "Print boot-repair steps for a restored Windows; executes nothing. Args: {windows, esp}."},
             {"name": "rescue_boot_gate_plan", "description": "Validate and render the Hyper-V gate (VM script); writes nothing. Args: {workdir, vm?, memory_mb?, switch?, timeout_s?}."},
+            {"name": "clone_plan", "description": "Show what a clone would copy; touches nothing. Args: {source, to_file?, to_device?, disk_id?, delta?}."},
             {"name": "image_restore_plan", "description": "Show what a restore would write; touches nothing. Args: {image, store, to_file?, to_device?, disk_id?, password_env?}."},
         ]
     })
@@ -1564,6 +1687,21 @@ fn call_tool(name: &str, args: &Value) -> Value {
         ),
         // No MCP execute path for the gate: starting VMs from an agent session
         // is outside the safety model. Use the CLI (`rescue boot-gate --execute`).
+        "clone_plan" | "clone.plan" => {
+            let to_file = args
+                .get("to_file")
+                .and_then(|v| v.as_str())
+                .map(PathBuf::from);
+            clone_plan(
+                &arg_str(args, "source", ""),
+                to_file.as_deref(),
+                args.get("to_device").and_then(|v| v.as_str()),
+                &arg_str(args, "disk_id", ""),
+                args.get("delta").and_then(|v| v.as_bool()).unwrap_or(false),
+            )
+        }
+        // MCP plans clones but never executes them: a volume write from an
+        // agent session is outside the safety model. Use the CLI (`clone apply`).
         "image_restore_plan" | "image.restore_plan" => {
             let to_file = args
                 .get("to_file")
@@ -1861,6 +1999,36 @@ fn main() {
             ScheduleCmd::List => print_json(&schedule_list()),
             ScheduleCmd::Rm { id } => print_json(&schedule_rm(&id)),
             ScheduleCmd::RunDue { execute } => print_json(&schedule_run_due(execute)),
+        },
+        Cmd::Clone { cmd } => match cmd {
+            CloneCmd::Plan {
+                source,
+                to_file,
+                to_device,
+                disk_id,
+                delta,
+            } => print_json(&clone_plan(
+                &source,
+                to_file.as_deref(),
+                to_device.as_deref(),
+                &disk_id,
+                delta,
+            )),
+            CloneCmd::Apply {
+                source,
+                to_file,
+                to_device,
+                disk_id,
+                type_disk_id,
+                delta,
+            } => print_json(&clone_apply(
+                &source,
+                to_file.as_deref(),
+                to_device.as_deref(),
+                &disk_id,
+                &type_disk_id,
+                delta,
+            )),
         },
         Cmd::Mcp => run_mcp_stdio(),
     }
