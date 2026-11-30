@@ -80,6 +80,11 @@ enum Cmd {
         #[command(subcommand)]
         cmd: CloneCmd,
     },
+    /// Partition-table conversion + resize on files (Tier 4 chunk 17)
+    Partition {
+        #[command(subcommand)]
+        cmd: PartitionCmd,
+    },
     /// MCP stdio server (MCP 2026-07-28, stdout = pure JSON-RPC)
     Mcp,
 }
@@ -290,6 +295,46 @@ enum VolumeCmd {
 enum SystemCmd {
     /// Show disks, partitions and roles (needs elevation for handles)
     Describe,
+}
+
+#[derive(Subcommand)]
+enum PartitionCmd {
+    /// Show what a table conversion would do; reads the file, writes nothing
+    ConvertPlan {
+        /// File holding the disk image (never a live device path)
+        #[arg(long)]
+        file: PathBuf,
+        /// gpt | mbr
+        #[arg(long)]
+        to: String,
+    },
+    /// Convert MBR<->GPT in place on a file (Tier 4 chunk 17)
+    Convert {
+        /// File holding the disk image (never a live device path)
+        #[arg(long)]
+        file: PathBuf,
+        /// gpt | mbr
+        #[arg(long)]
+        to: String,
+    },
+    /// Show what growing a partition to the end would do; writes nothing
+    ResizePlan {
+        /// File holding the disk image (never a live device path)
+        #[arg(long)]
+        file: PathBuf,
+        /// 0-based partition index among non-empty entries
+        #[arg(long, default_value_t = 0)]
+        index: usize,
+    },
+    /// Grow a partition entry to the end of usable space (Tier 4 chunk 17)
+    Resize {
+        /// File holding the disk image (never a live device path)
+        #[arg(long)]
+        file: PathBuf,
+        /// 0-based partition index among non-empty entries
+        #[arg(long, default_value_t = 0)]
+        index: usize,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1311,6 +1356,52 @@ pub fn clone_apply(
     }
 }
 
+/// Partition-table convert plan. Reads the file, writes nothing.
+pub fn partition_convert_plan(file: &Path, to: &str) -> Value {
+    let r = match to {
+        "gpt" => lifeboat_win::plan_convert_to_gpt(file),
+        "mbr" => lifeboat_win::plan_convert_to_mbr(file),
+        other => {
+            return json!({"error": format!("unknown target '{other}': use gpt or mbr")});
+        }
+    };
+    match r {
+        Ok(plan) => json!({"plan": plan, "executed": false}),
+        Err(e) => json!({"error": e.to_string()}),
+    }
+}
+
+/// Convert MBR<->GPT in place on a file.
+pub fn partition_convert(file: &Path, to: &str) -> Value {
+    let r = match to {
+        "gpt" => lifeboat_win::convert_to_gpt(file),
+        "mbr" => lifeboat_win::convert_to_mbr(file),
+        other => {
+            return json!({"error": format!("unknown target '{other}': use gpt or mbr")});
+        }
+    };
+    match r {
+        Ok(report) => json!({"converted": report.file.clone(), "report": report}),
+        Err(e) => json!({"error": e.to_string()}),
+    }
+}
+
+/// Resize plan. Reads the file, writes nothing.
+pub fn partition_resize_plan(file: &Path, index: usize) -> Value {
+    match lifeboat_win::plan_resize_to_end(file, index) {
+        Ok(plan) => json!({"plan": plan, "executed": false}),
+        Err(e) => json!({"error": e.to_string()}),
+    }
+}
+
+/// Grow a partition entry to the end of usable space (table-level only).
+pub fn partition_resize(file: &Path, index: usize) -> Value {
+    match lifeboat_win::resize_to_end(file, index) {
+        Ok(report) => json!({"resized": report.file.clone(), "report": report}),
+        Err(e) => json!({"error": e.to_string()}),
+    }
+}
+
 fn image_system(
     out_dir: &Path,
     store_dir: &Path,
@@ -1473,6 +1564,8 @@ fn tools_list() -> Value {
             {"name": "rescue_boot_repair", "description": "Print boot-repair steps for a restored Windows; executes nothing. Args: {windows, esp}."},
             {"name": "rescue_boot_gate_plan", "description": "Validate and render the Hyper-V gate (VM script); writes nothing. Args: {workdir, vm?, memory_mb?, switch?, timeout_s?}."},
             {"name": "clone_plan", "description": "Show what a clone would copy; touches nothing. Args: {source, to_file?, to_device?, disk_id?, delta?}."},
+            {"name": "partition_convert_plan", "description": "Show what an MBR<->GPT conversion would do; reads the file, writes nothing. Args: {file, to}."},
+            {"name": "partition_resize_plan", "description": "Show what growing a partition to the end would do; writes nothing. Args: {file, index?}."},
             {"name": "image_restore_plan", "description": "Show what a restore would write; touches nothing. Args: {image, store, to_file?, to_device?, disk_id?, password_env?}."},
         ]
     })
@@ -1702,6 +1795,16 @@ fn call_tool(name: &str, args: &Value) -> Value {
         }
         // MCP plans clones but never executes them: a volume write from an
         // agent session is outside the safety model. Use the CLI (`clone apply`).
+        "partition_convert_plan" | "partition.convert_plan" => partition_convert_plan(
+            &PathBuf::from(arg_str(args, "file", "")),
+            &arg_str(args, "to", ""),
+        ),
+        "partition_resize_plan" | "partition.resize_plan" => partition_resize_plan(
+            &PathBuf::from(arg_str(args, "file", "")),
+            args.get("index").and_then(|v| v.as_u64()).unwrap_or(0) as usize,
+        ),
+        // MCP plans table edits but never executes them, same rule as restores
+        // and clones. Use the CLI (`partition convert|resize`).
         "image_restore_plan" | "image.restore_plan" => {
             let to_file = args
                 .get("to_file")
@@ -1975,6 +2078,16 @@ fn main() {
                     ))
                 }
             }
+        },
+        Cmd::Partition { cmd } => match cmd {
+            PartitionCmd::ConvertPlan { file, to } => {
+                print_json(&partition_convert_plan(&file, &to))
+            }
+            PartitionCmd::Convert { file, to } => print_json(&partition_convert(&file, &to)),
+            PartitionCmd::ResizePlan { file, index } => {
+                print_json(&partition_resize_plan(&file, index))
+            }
+            PartitionCmd::Resize { file, index } => print_json(&partition_resize(&file, index)),
         },
         Cmd::Schedule { cmd } => match cmd {
             ScheduleCmd::Add {
@@ -2455,6 +2568,32 @@ mod tests {
             "{r}"
         );
         assert!(extract_gate_report("no json here").is_null());
+    }
+
+    #[test]
+    fn partition_plan_tools_are_read_only_and_validated() {
+        // Unknown target rejected without touching anything.
+        let r = call_tool(
+            "partition_convert_plan",
+            &serde_json::json!({"file": "C:\\Temp\\lb-part-nope.bin", "to": "gpt2"}),
+        );
+        assert!(r.get("error").is_some(), "{r}");
+        // Missing file is an honest error, not fake data.
+        let r2 = call_tool(
+            "partition_resize_plan",
+            &serde_json::json!({"file": "C:\\Temp\\lb-part-nope.bin", "index": 0}),
+        );
+        assert!(r2.get("error").is_some(), "{r2}");
+        // Device paths are refused at the plan layer already.
+        let r3 = call_tool(
+            "partition_convert_plan",
+            &serde_json::json!({"file": "\\\\.\\PhysicalDrive9", "to": "gpt"}),
+        );
+        assert!(
+            r3.get("error")
+                .is_some_and(|e| e.to_string().contains("device")),
+            "{r3}"
+        );
     }
 
     #[test]

@@ -53,6 +53,7 @@ pub fn hr_to_err(op: &str, hr: i32) -> WinError {
 }
 
 pub mod clone;
+pub mod partedit;
 pub mod partition;
 pub mod restore;
 pub mod system;
@@ -61,6 +62,10 @@ pub mod vss;
 
 pub use clone::{
     clone_to_file, clone_to_volume, piece_unchanged, plan_clone, CloneReport, CloneTarget,
+};
+pub use partedit::{
+    convert_to_gpt, convert_to_mbr, plan_convert_to_gpt, plan_convert_to_mbr, plan_resize_to_end,
+    resize_to_end,
 };
 pub use partition::{describe, DiskInfo, PartRole, PartitionInfo};
 pub use restore::{plan_restore, restore_to_file, restore_to_volume, RestorePlan, RestoreTarget};

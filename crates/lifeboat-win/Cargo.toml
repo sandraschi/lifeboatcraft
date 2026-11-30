@@ -7,6 +7,7 @@ license.workspace = true
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
+uuid.workspace = true
 lifeboat-image = { path = "../lifeboat-image" }
 windows-sys = { version = "0.61", features = [
   "Win32_Foundation",
