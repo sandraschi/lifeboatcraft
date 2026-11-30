@@ -85,6 +85,11 @@ enum Cmd {
         #[command(subcommand)]
         cmd: PartitionCmd,
     },
+    /// Offline driver injection for universal restore (Tier 4 chunk 18)
+    Driver {
+        #[command(subcommand)]
+        cmd: DriverCmd,
+    },
     /// MCP stdio server (MCP 2026-07-28, stdout = pure JSON-RPC)
     Mcp,
 }
@@ -295,6 +300,37 @@ enum VolumeCmd {
 enum SystemCmd {
     /// Show disks, partitions and roles (needs elevation for handles)
     Describe,
+}
+
+#[derive(Subcommand)]
+enum DriverCmd {
+    /// List driver packages (.inf) under a directory (Tier 4 chunk 18)
+    List {
+        /// Directory to scan recursively
+        #[arg(long)]
+        dir: PathBuf,
+    },
+    /// Show the DISM injection step for an offline Windows; executes nothing
+    InjectPlan {
+        /// Offline Windows directory (must contain System32\config\SYSTEM)
+        #[arg(long)]
+        windows: PathBuf,
+        /// Driver source directory
+        #[arg(long)]
+        drivers: PathBuf,
+    },
+    /// Inject drivers into an offline Windows via DISM (Tier 4 chunk 18, gated)
+    Inject {
+        /// Offline Windows directory (never the running system)
+        #[arg(long)]
+        windows: PathBuf,
+        /// Driver source directory
+        #[arg(long)]
+        drivers: PathBuf,
+        /// Also pass /ForceUnsigned to DISM
+        #[arg(long, default_value_t = false)]
+        force_unsigned: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1402,6 +1438,54 @@ pub fn partition_resize(file: &Path, index: usize) -> Value {
     }
 }
 
+/// List driver packages under a directory. Read-only.
+pub fn driver_list(dir: &Path) -> Value {
+    match lifeboat_rescue::drivers::list_drivers(dir) {
+        Ok(pkgs) => json!({
+            "count": pkgs.len(),
+            "packages": pkgs.iter().take(200).collect::<Vec<_>>(),
+            "truncated": pkgs.len() > 200,
+        }),
+        Err(e) => json!({"error": e}),
+    }
+}
+
+/// DISM injection plan for an offline Windows. Pure; never executes.
+pub fn driver_inject_plan(windows: &Path, drivers: &Path) -> Value {
+    match lifeboat_rescue::drivers::plan_inject(windows, drivers) {
+        Ok(plan) => json!({"plan": plan, "executed": false}),
+        Err(e) => json!({"error": e}),
+    }
+}
+
+/// Inject drivers via DISM (CLI only). Refuses the running Windows; DISM
+/// itself needs elevation, and its stderr is reported honestly on failure.
+pub fn driver_inject(windows: &Path, drivers: &Path, force_unsigned: bool) -> Value {
+    let plan = match lifeboat_rescue::drivers::plan_inject(windows, drivers) {
+        Ok(p) => p,
+        Err(e) => return json!({"error": e}),
+    };
+    let mut args = plan.dism_args.clone();
+    if force_unsigned {
+        args.push("/ForceUnsigned".to_string());
+    }
+    let out = std::process::Command::new("dism.exe").args(&args).output();
+    match out {
+        Ok(o) => {
+            let stdout = String::from_utf8_lossy(&o.stdout).to_string();
+            let stderr = String::from_utf8_lossy(&o.stderr).to_string();
+            json!({
+                "exit": o.status.code(),
+                "success": o.status.success(),
+                "packages": plan.packages,
+                "stdout_tail": stdout.lines().rev().take(20).collect::<Vec<_>>(),
+                "stderr_tail": stderr.lines().rev().take(10).collect::<Vec<_>>(),
+            })
+        }
+        Err(e) => json!({"error": std::format!("cannot launch dism.exe: {e}")}),
+    }
+}
+
 fn image_system(
     out_dir: &Path,
     store_dir: &Path,
@@ -1566,6 +1650,8 @@ fn tools_list() -> Value {
             {"name": "clone_plan", "description": "Show what a clone would copy; touches nothing. Args: {source, to_file?, to_device?, disk_id?, delta?}."},
             {"name": "partition_convert_plan", "description": "Show what an MBR<->GPT conversion would do; reads the file, writes nothing. Args: {file, to}."},
             {"name": "partition_resize_plan", "description": "Show what growing a partition to the end would do; writes nothing. Args: {file, index?}."},
+            {"name": "driver_list", "description": "List driver packages (.inf) under a directory. Args: {dir}."},
+            {"name": "driver_inject_plan", "description": "Show the DISM injection step for an offline Windows; executes nothing. Args: {windows, drivers}."},
             {"name": "image_restore_plan", "description": "Show what a restore would write; touches nothing. Args: {image, store, to_file?, to_device?, disk_id?, password_env?}."},
         ]
     })
@@ -1805,6 +1891,13 @@ fn call_tool(name: &str, args: &Value) -> Value {
         ),
         // MCP plans table edits but never executes them, same rule as restores
         // and clones. Use the CLI (`partition convert|resize`).
+        "driver_list" | "driver.list" => driver_list(&PathBuf::from(arg_str(args, "dir", ""))),
+        "driver_inject_plan" | "driver.inject_plan" => driver_inject_plan(
+            &PathBuf::from(arg_str(args, "windows", "")),
+            &PathBuf::from(arg_str(args, "drivers", "")),
+        ),
+        // MCP plans injections but never executes them: DISM writes to an
+        // offline image from an agent session is outside the safety model.
         "image_restore_plan" | "image.restore_plan" => {
             let to_file = args
                 .get("to_file")
@@ -2088,6 +2181,17 @@ fn main() {
                 print_json(&partition_resize_plan(&file, index))
             }
             PartitionCmd::Resize { file, index } => print_json(&partition_resize(&file, index)),
+        },
+        Cmd::Driver { cmd } => match cmd {
+            DriverCmd::List { dir } => print_json(&driver_list(&dir)),
+            DriverCmd::InjectPlan { windows, drivers } => {
+                print_json(&driver_inject_plan(&windows, &drivers))
+            }
+            DriverCmd::Inject {
+                windows,
+                drivers,
+                force_unsigned,
+            } => print_json(&driver_inject(&windows, &drivers, force_unsigned)),
         },
         Cmd::Schedule { cmd } => match cmd {
             ScheduleCmd::Add {

@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 pub mod bootgate;
+pub mod drivers;
 
 /// A WIM must start with this 8-byte signature.
 const WIM_MAGIC: &[u8; 8] = b"MSWIM\0\0\0";
