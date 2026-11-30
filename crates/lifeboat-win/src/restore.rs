@@ -12,7 +12,7 @@
 //!   via `guard_not_running_disk`. Callers must additionally gate on an explicit
 //!   typed disk id plus confirm; the MCP surface exposes plans only.
 
-use std::io::{Seek, SeekFrom, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use lifeboat_image::{ImageError, ImageFile};
@@ -151,37 +151,20 @@ pub fn plan_restore(image: &ImageFile, target: &RestoreTarget) -> Result<Restore
     })
 }
 
-/// Write a block or stream image into a regular file. Safe Rust only.
-pub fn restore_to_file(
-    image: &ImageFile,
+/// Core copy loop shared by file and volume restores. With `delta`, the
+/// existing target is re-read and identical chunks are skipped.
+fn copy_chunks(
+    image: &lifeboat_image::ImageFile,
     store: &lifeboat_image::store::FileStore,
-    path: &Path,
-) -> Result<RestorePlan, WinError> {
-    let plan = plan_restore(
-        image,
-        &RestoreTarget::File {
-            path: path.to_path_buf(),
-        },
-    )?;
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| WinError::Io(std::format!("create parent dir: {e}")))?;
-        }
-    }
-    let file = std::fs::OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(true)
-        .open(path)
-        .map_err(|e| WinError::Io(std::format!("open target file: {e}")))?;
-    let mut file = file;
-    file.set_len(plan.virtual_size)
-        .map_err(|e| WinError::Io(std::format!("size target file: {e}")))?;
-    let cbytes = plan.cluster_bytes.unwrap_or(4096) as u64;
+    cbytes: u64,
+    target: &mut std::fs::File,
+    delta: bool,
+) -> Result<(usize, u64, u64), WinError> {
     let data = data_chunks(image)?;
     let needs_lcn = data.iter().any(|c| c.lcn.is_some());
     let mut cursor: u64 = 0;
+    let mut buf = vec![0u8; 1024 * 1024];
+    let (mut pieces, mut written, mut skipped) = (0usize, 0u64, 0u64);
     for c in data {
         let payload = store
             .get(&c.hash_hex)
@@ -203,24 +186,115 @@ pub fn restore_to_file(
                 off
             }
         };
-        file.seek(SeekFrom::Start(off))
-            .map_err(|e| WinError::Io(std::format!("seek target: {e}")))?;
-        file.write_all(&payload)
-            .map_err(|e| WinError::Io(std::format!("write target: {e}")))?;
+        pieces += 1;
+        let mut write_it = true;
+        if delta && (c.bytes as usize) <= buf.len() {
+            target
+                .seek(SeekFrom::Start(off))
+                .map_err(|e| WinError::Io(std::format!("seek target: {e}")))?;
+            let mut done = 0usize;
+            let mut short = false;
+            while done < payload.len() {
+                match target.read(&mut buf[done..payload.len()]) {
+                    Ok(0) => {
+                        short = true;
+                        break;
+                    }
+                    Ok(n) => done += n,
+                    Err(e) => return Err(WinError::Io(std::format!("read target: {e}"))),
+                }
+            }
+            if !short && crate::clone::piece_unchanged(&payload, &buf[..payload.len()]) {
+                write_it = false;
+                skipped += c.bytes;
+            }
+        }
+        if write_it {
+            target
+                .seek(SeekFrom::Start(off))
+                .map_err(|e| WinError::Io(std::format!("seek target: {e}")))?;
+            target
+                .write_all(&payload)
+                .map_err(|e| WinError::Io(std::format!("write target: {e}")))?;
+            written += c.bytes;
+        }
     }
+    Ok((pieces, written, skipped))
+}
+
+/// What a restore run did.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct RestoreReport {
+    pub target_desc: String,
+    pub virtual_size: u64,
+    pub chunks: usize,
+    pub bytes_written: u64,
+    pub bytes_skipped: u64,
+    pub delta: bool,
+}
+
+/// Write a block or stream image into a regular file. Safe Rust only. With
+/// `delta`, unchanged chunks are left in place.
+pub fn restore_to_file(
+    image: &ImageFile,
+    store: &lifeboat_image::store::FileStore,
+    path: &Path,
+    delta: bool,
+) -> Result<RestoreReport, WinError> {
+    let plan = plan_restore(
+        image,
+        &RestoreTarget::File {
+            path: path.to_path_buf(),
+        },
+    )?;
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| WinError::Io(std::format!("create parent dir: {e}")))?;
+        }
+    }
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .read(true)
+        .truncate(!delta)
+        .open(path)
+        .map_err(|e| WinError::Io(std::format!("open target file: {e}")))?;
+    let mut file = file;
+    if delta {
+        let cur = file.metadata().map(|m| m.len()).unwrap_or(0);
+        if cur < plan.virtual_size {
+            file.set_len(plan.virtual_size)
+                .map_err(|e| WinError::Io(std::format!("size target file: {e}")))?;
+        }
+    } else {
+        file.set_len(plan.virtual_size)
+            .map_err(|e| WinError::Io(std::format!("size target file: {e}")))?;
+    }
+    let cbytes = plan.cluster_bytes.unwrap_or(4096) as u64;
+    let (pieces, written, skipped) = copy_chunks(image, store, cbytes, &mut file, delta)?;
     file.flush()
         .map_err(|e| WinError::Io(std::format!("flush target: {e}")))?;
-    Ok(plan)
+    Ok(RestoreReport {
+        target_desc: plan.target_desc,
+        virtual_size: plan.virtual_size,
+        chunks: pieces,
+        bytes_written: written,
+        bytes_skipped: skipped,
+        delta,
+    })
 }
 
 /// Write an image to a raw device path. The running-disk guard applies; callers
-/// must additionally require a typed disk id plus confirm before calling.
+/// must additionally require a typed disk id plus confirm before calling. With
+/// `delta`, unchanged pieces are left in place.
 pub fn restore_to_volume(
     image: &ImageFile,
     store: &lifeboat_image::store::FileStore,
     device: &str,
     disk_id: &str,
-) -> Result<RestorePlan, WinError> {
+    delta: bool,
+) -> Result<RestoreReport, WinError> {
     let id = parse_disk_id(disk_id)?;
     guard_not_running_disk(&id)?;
     if device.trim().is_empty() {
@@ -237,40 +311,22 @@ pub fn restore_to_volume(
     )?;
     let file = std::fs::OpenOptions::new()
         .write(true)
+        .read(true)
         .open(device)
         .map_err(|e| WinError::Io(std::format!("open target device: {e}")))?;
     let mut file = file;
     let cbytes = plan.cluster_bytes.unwrap_or(4096) as u64;
-    let data = data_chunks(image)?;
-    let mut cursor: u64 = 0;
-    for c in data {
-        let payload = store
-            .get(&c.hash_hex)
-            .map_err(|e| WinError::Io(e.to_string()))?;
-        if payload.len() as u64 != c.bytes {
-            return Err(WinError::Io(std::format!(
-                "chunk {} size mismatch",
-                c.index
-            )));
-        }
-        let off = match c.lcn {
-            Some(lcn) => lcn
-                .checked_mul(cbytes)
-                .ok_or_else(|| WinError::HostileInput("lcn overflow".to_string()))?,
-            None => {
-                let off = cursor;
-                cursor = cursor.saturating_add(c.bytes);
-                off
-            }
-        };
-        file.seek(SeekFrom::Start(off))
-            .map_err(|e| WinError::Io(std::format!("seek target: {e}")))?;
-        file.write_all(&payload)
-            .map_err(|e| WinError::Io(std::format!("write target: {e}")))?;
-    }
+    let (pieces, written, skipped) = copy_chunks(image, store, cbytes, &mut file, delta)?;
     file.flush()
         .map_err(|e| WinError::Io(std::format!("flush target: {e}")))?;
-    Ok(plan)
+    Ok(RestoreReport {
+        target_desc: plan.target_desc,
+        virtual_size: plan.virtual_size,
+        chunks: pieces,
+        bytes_written: written,
+        bytes_skipped: skipped,
+        delta,
+    })
 }
 
 #[cfg(test)]
@@ -351,14 +407,40 @@ mod tests {
     fn file_restore_round_trips_placed_chunks() {
         let (dir, store, image) = block_fixture("file");
         let out = dir.join("restored.bin");
-        let plan = restore_to_file(&image, &store, &out).unwrap();
-        assert_eq!(plan.virtual_size, 8 * 4096);
+        let report = restore_to_file(&image, &store, &out, false).unwrap();
+        assert_eq!(report.virtual_size, 8 * 4096);
+        assert_eq!(report.bytes_written, 4096 + 8192);
+        assert_eq!(report.bytes_skipped, 0);
         let back = std::fs::read(&out).unwrap();
         assert_eq!(back.len() as u64, 8 * 4096);
         assert!(back[..4096].iter().all(|b| *b == 0xAB));
         assert!(back[4096..12288].iter().all(|b| *b == 0xCD));
         // Free tail is zeros, not truncation.
         assert!(back[12288..].iter().all(|b| *b == 0));
+    }
+
+    #[test]
+    fn delta_restore_skips_identical_chunks() {
+        let (dir, store, image) = block_fixture("delta");
+        let out = dir.join("restored.bin");
+        restore_to_file(&image, &store, &out, false).unwrap();
+        // Identical re-restore writes nothing.
+        let report = restore_to_file(&image, &store, &out, true).unwrap();
+        assert!(report.delta);
+        assert_eq!(report.bytes_written, 0);
+        assert_eq!(report.bytes_skipped, 4096 + 8192);
+        // Corrupt one chunk in the target; delta rewrites exactly that chunk.
+        {
+            let mut f = std::fs::OpenOptions::new().write(true).open(&out).unwrap();
+            use std::io::{Seek, SeekFrom, Write};
+            f.seek(SeekFrom::Start(0)).unwrap();
+            f.write_all(&[0u8; 4096]).unwrap();
+        }
+        let report2 = restore_to_file(&image, &store, &out, true).unwrap();
+        assert_eq!(report2.bytes_written, 4096);
+        assert_eq!(report2.bytes_skipped, 8192);
+        let back = std::fs::read(&out).unwrap();
+        assert!(back[..4096].iter().all(|b| *b == 0xAB));
     }
 
     #[test]
@@ -381,7 +463,8 @@ mod tests {
     fn running_disk_is_refused_before_any_write() {
         let (_dir, store, image) = block_fixture("guard");
         let running = crate::running_disk_id().id;
-        let e = restore_to_volume(&image, &store, r"\\.\PhysicalDrive0", &running).unwrap_err();
+        let e =
+            restore_to_volume(&image, &store, r"\\.\PhysicalDrive0", &running, false).unwrap_err();
         assert!(matches!(e, WinError::RunningDiskGuard(_)));
     }
 

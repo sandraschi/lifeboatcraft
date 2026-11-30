@@ -68,7 +68,9 @@ pub use partedit::{
     resize_to_end,
 };
 pub use partition::{describe, DiskInfo, PartRole, PartitionInfo};
-pub use restore::{plan_restore, restore_to_file, restore_to_volume, RestorePlan, RestoreTarget};
+pub use restore::{
+    plan_restore, restore_to_file, restore_to_volume, RestorePlan, RestoreReport, RestoreTarget,
+};
 pub use system::{describe_system, image_system, SystemImage, SystemPart};
 pub use volume::{
     cluster_bytes, image_volume, list_volumes, normalize_volume, used_runs, volume_bytes,

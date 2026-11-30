@@ -270,6 +270,9 @@ enum ImageCmd {
         /// Retype the disk id to prove intent (must equal --disk-id)
         #[arg(long, default_value_t = String::new())]
         type_disk_id: String,
+        /// Only rewrite changed chunks (target is re-read and compared)
+        #[arg(long, default_value_t = false)]
+        delta: bool,
         /// Env var holding the store password (if encrypted)
         #[arg(long, default_value_t = String::new())]
         password_env: String,
@@ -1279,37 +1282,47 @@ pub fn image_restore_plan(
 
 /// Write an image back. File targets are safe; device targets need a typed disk
 /// id (typed twice on the CLI) plus the running-disk guard in the engine.
-pub fn image_restore(
-    image_path: &Path,
-    store_dir: &Path,
-    to_file: Option<&Path>,
-    to_device: Option<&str>,
-    disk_id: &str,
-    type_disk_id: &str,
-    password_env: &str,
-) -> Value {
-    let image = match read_image_file(image_path) {
+/// Arguments for `image restore` (bundled: clippy allows 7 args max).
+pub struct RestoreArgs {
+    pub image: PathBuf,
+    pub store: PathBuf,
+    pub to_file: Option<PathBuf>,
+    pub to_device: Option<String>,
+    pub disk_id: String,
+    pub type_disk_id: String,
+    pub password_env: String,
+    pub delta: bool,
+}
+
+pub fn image_restore(args: &RestoreArgs) -> Value {
+    let image = match read_image_file(&args.image) {
         Ok(i) => i,
         Err(e) => return json!({"error": e}),
     };
-    let store = match open_store(store_dir, password_env) {
+    let store = match open_store(&args.store, &args.password_env) {
         Ok(s) => s,
         Err(e) => return e,
     };
-    match (to_file, to_device) {
-        (Some(p), None) => match lifeboat_win::restore_to_file(&image, &store, p) {
-            Ok(plan) => json!({"restored": plan.target_desc, "plan": plan}),
+    match (args.to_file.as_deref(), args.to_device.as_deref()) {
+        (Some(p), None) => match lifeboat_win::restore_to_file(&image, &store, p, args.delta) {
+            Ok(report) => json!({"restored": report.target_desc, "report": report}),
             Err(e) => json!({"error": e.to_string()}),
         },
         (None, Some(dev)) => {
-            if disk_id.trim().is_empty() || type_disk_id.trim().is_empty() {
+            if args.disk_id.trim().is_empty() || args.type_disk_id.trim().is_empty() {
                 return json!({"error": "--to-device needs --disk-id and --type-disk-id"});
             }
-            if disk_id.trim() != type_disk_id.trim() {
+            if args.disk_id.trim() != args.type_disk_id.trim() {
                 return json!({"error": "typed disk id does not match --disk-id; restore refused"});
             }
-            match lifeboat_win::restore_to_volume(&image, &store, dev, disk_id.trim()) {
-                Ok(plan) => json!({"restored": plan.target_desc, "plan": plan}),
+            match lifeboat_win::restore_to_volume(
+                &image,
+                &store,
+                dev,
+                args.disk_id.trim(),
+                args.delta,
+            ) {
+                Ok(report) => json!({"restored": report.target_desc, "report": report}),
                 Err(e) => json!({"error": e.to_string()}),
             }
         }
@@ -2111,16 +2124,18 @@ fn main() {
                 to_device,
                 disk_id,
                 type_disk_id,
+                delta,
                 password_env,
-            } => print_json(&image_restore(
-                &image,
-                &store,
-                to_file.as_deref(),
-                to_device.as_deref(),
-                &disk_id,
-                &type_disk_id,
-                &password_env,
-            )),
+            } => print_json(&image_restore(&RestoreArgs {
+                image,
+                store,
+                to_file,
+                to_device,
+                disk_id,
+                type_disk_id,
+                password_env,
+                delta,
+            })),
         },
         Cmd::Volume { cmd } => match cmd {
             VolumeCmd::Snapshot { volume } => print_json(&volume_snapshot(&volume)),
