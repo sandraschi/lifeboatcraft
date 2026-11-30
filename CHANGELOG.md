@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-11-30 - Tier 4 chunk 18: universal restore via DISM (159 tests)
+- `driver list|inject-plan|inject`; MCP plan-only. Live: 785 real packages
+  enumerated; DISM Error 740 surfaced honestly unelevated. Full injection
+  success-path (mounted WIM) is a follow-up, not claimed.
+
 ## 2026-11-30 - Tier 4 chunk 17: MBR/GPT conversion + resize (152 tests)
 - `partition convert|convert-plan|resize|resize-plan` on files; MCP plan-only.
   Live: mbr->gpt (boot flag kept), resize 100,000 -> 407,519 sectors exact,
