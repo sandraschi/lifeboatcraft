@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-11-30 - Tier 4 chunk 17: MBR/GPT conversion + resize (152 tests)
+- `partition convert|convert-plan|resize|resize-plan` on files; MCP plan-only.
+  Live: mbr->gpt (boot flag kept), resize 100,000 -> 407,519 sectors exact,
+  gpt->mbr round trip. Table-level only; device paths refused.
+
 ## 2026-11-29 - Tier 4 chunk 16: clone + delta re-clone, live proof passed (137 tests)
 - `clone plan|apply` (VSS source, `--delta`, file or guarded device targets);
   MCP `clone_plan` only. Live: full clone 50.1 MB; 1-file change -> delta

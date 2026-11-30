@@ -30,7 +30,7 @@ WinRE rescue media, plus dedup file repos (rustic), VHDX export, and Hyper-V res
 | System image (ESP/MSR/Windows set) | Implemented Tier-2 slice (chunk 12): GPT/MBR discovery + role classification, per-partition descriptors + manifest, tested on synthetic layouts; live run needs elevation | `system describe`, `image system` CLI+MCP | lifeboat-core schedule, `schedule` CLI/MCP |
 | System image | Planned | Tier 2 next |
 | Rescue media from WinRE, restore, boot repair, Hyper-V gate | Partial | Discovery + staging + plan live (chunk 13); restore engine + boot-repair plan, file round-trip proven (chunk 14); Hyper-V gate live proof passed (chunk 15, Tier 3 closed); ISO/USB writing stays plan-only by design |
-| Clone/delta, MBR/GPT, resize, universal restore | Partial | Clone + delta re-clone live, 93% skip on no-change (chunk 16); MBR-GPT conversion, resize, universal restore still ahead |
+| Clone/delta, MBR/GPT, resize, universal restore | Partial | Clone + delta live (chunk 16); MBR/GPT conversion + resize live on files (chunk 17); universal restore still ahead |
 | Dedup file repos (rustic), NAS/cloud, MagpieCraft link | Partial: init/snapshot/list/restore/check/forget live on local disks (Tier 1); NAS/cloud + MagpieCraft link Tier 5 |
 | BitLocker, ARM64, small-disk restore, server polish | Planned | Tier 6 |
 | Skins/appearance, Help Center, chat, LLM, Settings | Planned (skeleton Tier 0, full Tier 1-2) | PRD sec 14 |
