@@ -10,6 +10,7 @@ pub mod mbr;
 pub mod ops;
 
 pub use ops::{
-    convert_to_gpt, convert_to_mbr, plan_convert_to_gpt, plan_convert_to_mbr, plan_resize_to_end,
-    resize_to_end, ConvertReport, ResizeReport,
+    convert_device_to_gpt, convert_device_to_mbr, convert_to_gpt, convert_to_mbr,
+    plan_convert_to_gpt, plan_convert_to_mbr, plan_resize_to_end, resize_device, resize_to_end,
+    ConvertReport, ResizeReport,
 };
