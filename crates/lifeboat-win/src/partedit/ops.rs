@@ -12,7 +12,7 @@ use std::path::Path;
 use super::gpt::{self, GptEntry};
 use super::mbr;
 use crate::partition::{GUID_BASIC_DATA, GUID_ESP, GUID_RECOVERY};
-use crate::WinError;
+use crate::{guard_not_running_disk, parse_disk_id, WinError};
 
 /// uuid v4 bytes (RFC big-endian order) into EFI mixed-endian GUID bytes.
 fn uuid_to_efi(id: uuid::Uuid) -> [u8; 16] {
@@ -29,14 +29,27 @@ fn refuse_device(path: &Path) -> Result<(), WinError> {
     let s = path.to_string_lossy();
     if s.starts_with(r"\\.\") || s.starts_with(r"\\?\") {
         return Err(WinError::HostileInput(
-            "device paths are not file targets; use a guarded device path".to_string(),
+            "device paths need the guarded device entry points (convert_device_to_gpt, convert_device_to_mbr, resize_device) with a typed disk id".to_string(),
         ));
     }
     Ok(())
 }
 
-fn file_sectors(path: &Path) -> Result<(std::fs::File, u64), WinError> {
-    refuse_device(path)?;
+/// Open a file or a raw device for read+write. Devices need a typed disk id
+/// that is not the running disk; files take no id.
+fn open_rw(path: &Path, disk_id: Option<&str>) -> Result<(std::fs::File, u64), WinError> {
+    let s = path.to_string_lossy();
+    let is_device = s.starts_with(r"\\.\") || s.starts_with(r"\\?\");
+    if is_device {
+        let raw = disk_id
+            .ok_or_else(|| WinError::HostileInput("device targets need --disk-id".to_string()))?;
+        let id = parse_disk_id(raw)?;
+        guard_not_running_disk(&id)?;
+    } else if disk_id.is_some() {
+        return Err(WinError::HostileInput(
+            "file targets take no disk id".to_string(),
+        ));
+    }
     let f = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
@@ -48,10 +61,15 @@ fn file_sectors(path: &Path) -> Result<(std::fs::File, u64), WinError> {
         .map_err(|e| WinError::Io(std::format!("stat target: {e}")))?;
     if len < 512 * 68 || len % 512 != 0 {
         return Err(WinError::HostileInput(
-            "file must be a whole number of 512-byte sectors, at least 68".to_string(),
+            "target must be a whole number of 512-byte sectors, at least 68".to_string(),
         ));
     }
     Ok((f, len / 512))
+}
+
+fn file_sectors(path: &Path) -> Result<(std::fs::File, u64), WinError> {
+    refuse_device(path)?;
+    open_rw(path, None)
 }
 
 fn read_at(f: &mut std::fs::File, lba: u64, sectors: u64) -> Result<Vec<u8>, WinError> {
@@ -159,7 +177,37 @@ pub fn plan_convert_to_gpt(path: &Path) -> Result<ConvertReport, WinError> {
 /// Convert an MBR-partitioned file to GPT in place, then re-parse to verify.
 pub fn convert_to_gpt(path: &Path) -> Result<ConvertReport, WinError> {
     let (mut f, total) = file_sectors(path)?;
-    let sector0 = read_at(&mut f, 0, 1)?;
+    let (mapped, warnings) = convert_to_gpt_core(&mut f, total)?;
+    Ok(ConvertReport {
+        file: path.display().to_string(),
+        from: "mbr".to_string(),
+        to: "gpt".to_string(),
+        entries_mapped: mapped,
+        entries_dropped: 0,
+        warnings,
+    })
+}
+
+/// Guarded device entry point: same conversion on a raw disk. Needs a typed
+/// disk id that is not the running disk.
+pub fn convert_device_to_gpt(device: &Path, disk_id: &str) -> Result<ConvertReport, WinError> {
+    let (mut f, total) = open_rw(device, Some(disk_id))?;
+    let (mapped, warnings) = convert_to_gpt_core(&mut f, total)?;
+    Ok(ConvertReport {
+        file: device.display().to_string(),
+        from: "mbr".to_string(),
+        to: "gpt".to_string(),
+        entries_mapped: mapped,
+        entries_dropped: 0,
+        warnings,
+    })
+}
+
+fn convert_to_gpt_core(
+    f: &mut std::fs::File,
+    total: u64,
+) -> Result<(usize, Vec<String>), WinError> {
+    let sector0 = read_at(&mut *f, 0, 1)?;
     let table = mbr::parse_sector(&sector0)?;
     let last_usable = total - 34;
     let mut entries = vec![GptEntry::empty(); 128];
@@ -199,17 +247,10 @@ pub fn convert_to_gpt(path: &Path) -> Result<ConvertReport, WinError> {
         mapped += 1;
     }
     let disk_guid = uuid_to_efi(uuid::Uuid::new_v4());
-    write_gpt(&mut f, total, &disk_guid, &entries)?;
+    write_gpt(&mut *f, total, &disk_guid, &entries)?;
     // Verify by re-parsing both copies.
-    verify_gpt(&mut f, total)?;
-    Ok(ConvertReport {
-        file: path.display().to_string(),
-        from: "mbr".to_string(),
-        to: "gpt".to_string(),
-        entries_mapped: mapped,
-        entries_dropped: 0,
-        warnings,
-    })
+    verify_gpt(&mut *f, total)?;
+    Ok((mapped, warnings))
 }
 
 fn write_gpt(
@@ -237,28 +278,28 @@ fn write_gpt(
     };
     let backup = gpt::serialize_header(&backup_header, crc);
     // Protective MBR keeps the source boot code.
-    let sector0 = read_at(f, 0, 1)?;
+    let sector0 = read_at(&mut *f, 0, 1)?;
     let old = mbr::parse_sector(&sector0)?;
-    write_at(f, 0, &mbr::protective_mbr(&old.boot_code, total))?;
-    write_at(f, 1, &primary)?;
-    write_at(f, 2, &entries_bytes)?;
-    write_at(f, total - 33, &entries_bytes)?;
-    write_at(f, total - 1, &backup)?;
+    write_at(&mut *f, 0, &mbr::protective_mbr(&old.boot_code, total))?;
+    write_at(&mut *f, 1, &primary)?;
+    write_at(&mut *f, 2, &entries_bytes)?;
+    write_at(&mut *f, total - 33, &entries_bytes)?;
+    write_at(&mut *f, total - 1, &backup)?;
     Ok(())
 }
 
 fn verify_gpt(f: &mut std::fs::File, total: u64) -> Result<(), WinError> {
-    let raw = read_at(f, 1, 1)?;
+    let raw = read_at(&mut *f, 1, 1)?;
     let h = gpt::parse_header(&raw)?;
     if h.current_lba != 1 || h.backup_lba != total - 1 {
         return Err(WinError::Io("GPT verify: header LBAs wrong".to_string()));
     }
-    let entries_raw = read_at(f, h.entries_lba, 32)?;
+    let entries_raw = read_at(&mut *f, h.entries_lba, 32)?;
     let need = 128 * 128;
     // entries CRC lives in the header we just parsed; re-derive it.
     let stored = u32::from_le_bytes(raw[88..92].try_into().unwrap_or([0; 4]));
     gpt::parse_entries(&entries_raw[..need], stored)?;
-    let brow = read_at(f, total - 1, 1)?;
+    let brow = read_at(&mut *f, total - 1, 1)?;
     gpt::parse_header(&brow)?;
     Ok(())
 }
@@ -292,10 +333,10 @@ pub fn plan_convert_to_mbr(path: &Path) -> Result<ConvertReport, WinError> {
 }
 
 fn live_gpt_entries(f: &mut std::fs::File) -> Result<(Vec<GptEntry>, usize), WinError> {
-    let raw = read_at(f, 1, 1)?;
+    let raw = read_at(&mut *f, 1, 1)?;
     let h = gpt::parse_header(&raw)?;
     let stored = u32::from_le_bytes(raw[88..92].try_into().unwrap_or([0; 4]));
-    let entries_raw = read_at(f, h.entries_lba, 32)?;
+    let entries_raw = read_at(&mut *f, h.entries_lba, 32)?;
     let all = gpt::parse_entries(&entries_raw, stored)?;
     let mut kept = Vec::new();
     let mut dropped = 0;
@@ -313,12 +354,41 @@ fn live_gpt_entries(f: &mut std::fs::File) -> Result<(Vec<GptEntry>, usize), Win
 /// copies, then re-parse to verify.
 pub fn convert_to_mbr(path: &Path) -> Result<ConvertReport, WinError> {
     let (mut f, total) = file_sectors(path)?;
+    let (mapped, dropped, warnings) = convert_to_mbr_core(&mut f, total)?;
+    Ok(ConvertReport {
+        file: path.display().to_string(),
+        from: "gpt".to_string(),
+        to: "mbr".to_string(),
+        entries_mapped: mapped,
+        entries_dropped: dropped,
+        warnings,
+    })
+}
+
+/// Guarded device entry point: same downgrade on a raw disk.
+pub fn convert_device_to_mbr(device: &Path, disk_id: &str) -> Result<ConvertReport, WinError> {
+    let (mut f, total) = open_rw(device, Some(disk_id))?;
+    let (mapped, dropped, warnings) = convert_to_mbr_core(&mut f, total)?;
+    Ok(ConvertReport {
+        file: device.display().to_string(),
+        from: "gpt".to_string(),
+        to: "mbr".to_string(),
+        entries_mapped: mapped,
+        entries_dropped: dropped,
+        warnings,
+    })
+}
+
+fn convert_to_mbr_core(
+    f: &mut std::fs::File,
+    total: u64,
+) -> Result<(usize, usize, Vec<String>), WinError> {
     if total > u64::from(u32::MAX) {
         return Err(WinError::HostileInput(
             "disk over 2 TiB cannot use MBR (LBA is 32-bit)".to_string(),
         ));
     }
-    let (entries, dropped) = live_gpt_entries(&mut f)?;
+    let (entries, dropped) = live_gpt_entries(&mut *f)?;
     if entries.len() > 4 {
         return Err(WinError::HostileInput(std::format!(
             "GPT holds {} convertible partitions; MBR fits 4",
@@ -357,23 +427,16 @@ pub fn convert_to_mbr(path: &Path) -> Result<ConvertReport, WinError> {
     };
     // Zero both GPT copies first so no stale header survives.
     let zeroes = vec![0u8; 33 * 512];
-    write_at(&mut f, 1, &zeroes)?;
-    write_at(&mut f, total - 33, &zeroes)?;
-    write_at(&mut f, 0, &mbr::serialize_sector(&table))?;
+    write_at(&mut *f, 1, &zeroes)?;
+    write_at(&mut *f, total - 33, &zeroes)?;
+    write_at(&mut *f, 0, &mbr::serialize_sector(&table))?;
     // Verify: MBR parses, GPT signature gone from LBA1.
-    let back = read_at(&mut f, 0, 1)?;
+    let back = read_at(&mut *f, 0, 1)?;
     let reparsed = mbr::parse_sector(&back)?;
     if reparsed.entries[0].part_type != table_entries[0].part_type {
         return Err(WinError::Io("MBR verify: entry mismatch".to_string()));
     }
-    Ok(ConvertReport {
-        file: path.display().to_string(),
-        from: "gpt".to_string(),
-        to: "mbr".to_string(),
-        entries_mapped: entries.len(),
-        entries_dropped: dropped,
-        warnings,
-    })
+    Ok((entries.len(), dropped, warnings))
 }
 
 /// Show what a resize would do. Reads the file, writes nothing.
@@ -438,12 +501,46 @@ pub fn plan_resize_to_end(path: &Path, index: usize) -> Result<ResizeReport, Win
 /// old size; Windows grows it with ExtendVolume (documented, not silent).
 pub fn resize_to_end(path: &Path, index: usize) -> Result<ResizeReport, WinError> {
     let (mut f, total) = file_sectors(path)?;
+    let (style, old, new) = resize_core(&mut f, total, index)?;
+    Ok(ResizeReport {
+        file: path.display().to_string(),
+        style,
+        partition: index as u32,
+        old_sectors: old,
+        new_sectors: new,
+        warnings: vec![
+            "table-level resize only: the NTFS filesystem inside keeps its old size until Windows extends it (ExtendVolume)".to_string(),
+        ],
+    })
+}
+
+/// Guarded device entry point: same resize on a raw disk.
+pub fn resize_device(device: &Path, index: usize, disk_id: &str) -> Result<ResizeReport, WinError> {
+    let (mut f, total) = open_rw(device, Some(disk_id))?;
+    let (style, old, new) = resize_core(&mut f, total, index)?;
+    Ok(ResizeReport {
+        file: device.display().to_string(),
+        style,
+        partition: index as u32,
+        old_sectors: old,
+        new_sectors: new,
+        warnings: vec![
+            "table-level resize only: the NTFS filesystem inside keeps its old size until Windows extends it (ExtendVolume)".to_string(),
+        ],
+    })
+}
+
+fn resize_core(
+    f: &mut std::fs::File,
+    total: u64,
+    index: usize,
+) -> Result<(String, u64, u64), WinError> {
     // Detect style: GPT header present wins, else MBR signature.
-    let lba1 = read_at(&mut f, 1, 1)?;
+    let lba1 = read_at(&mut *f, 1, 1)?;
     if gpt::parse_header(&lba1).is_ok() {
         let h = gpt::parse_header(&lba1)?;
         let stored = u32::from_le_bytes(lba1[88..92].try_into().unwrap_or([0; 4]));
-        let entries_raw = read_at(&mut f, h.entries_lba, 32)?;
+        let entries_raw = read_at(&mut *f, h.entries_lba, 32)?;
         let mut all = gpt::parse_entries(&entries_raw, stored)?;
         let live: Vec<usize> = all
             .iter()
@@ -466,24 +563,15 @@ pub fn resize_to_end(path: &Path, index: usize) -> Result<ResizeReport, WinError
             ..h
         };
         let backup = gpt::serialize_header(&backup_header, crc);
-        write_at(&mut f, h.entries_lba, &bytes)?;
-        write_at(&mut f, 1, &primary)?;
-        write_at(&mut f, total - 33, &bytes)?;
-        write_at(&mut f, total - 1, &backup)?;
-        verify_gpt(&mut f, total)?;
+        write_at(&mut *f, h.entries_lba, &bytes)?;
+        write_at(&mut *f, 1, &primary)?;
+        write_at(&mut *f, total - 33, &bytes)?;
+        write_at(&mut *f, total - 1, &backup)?;
+        verify_gpt(&mut *f, total)?;
         let new = all[t].end_lba - all[t].start_lba + 1;
-        Ok(ResizeReport {
-            file: path.display().to_string(),
-            style: "gpt".to_string(),
-            partition: index as u32,
-            old_sectors: old,
-            new_sectors: new,
-            warnings: vec![
-                "table-level resize only: the NTFS filesystem inside keeps its old size until Windows extends it (ExtendVolume)".to_string(),
-            ],
-        })
+        Ok(("gpt".to_string(), old, new))
     } else {
-        let sector0 = read_at(&mut f, 0, 1)?;
+        let sector0 = read_at(&mut *f, 0, 1)?;
         let mut table = mbr::parse_sector(&sector0)?;
         let live: Vec<usize> = table
             .entries
@@ -508,22 +596,13 @@ pub fn resize_to_end(path: &Path, index: usize) -> Result<ResizeReport, WinError
             ));
         }
         table.entries[t].sectors = new as u32;
-        write_at(&mut f, 0, &mbr::serialize_sector(&table))?;
-        let back = read_at(&mut f, 0, 1)?;
+        write_at(&mut *f, 0, &mbr::serialize_sector(&table))?;
+        let back = read_at(&mut *f, 0, 1)?;
         let reparsed = mbr::parse_sector(&back)?;
         if u64::from(reparsed.entries[t].sectors) != new {
             return Err(WinError::Io("MBR verify: resize did not stick".to_string()));
         }
-        Ok(ResizeReport {
-            file: path.display().to_string(),
-            style: "mbr".to_string(),
-            partition: index as u32,
-            old_sectors: old,
-            new_sectors: new,
-            warnings: vec![
-                "table-level resize only: the NTFS filesystem inside keeps its old size until Windows extends it (ExtendVolume)".to_string(),
-            ],
-        })
+        Ok(("mbr".to_string(), old, new))
     }
 }
 

@@ -347,14 +347,23 @@ enum PartitionCmd {
         #[arg(long)]
         to: String,
     },
-    /// Convert MBR<->GPT in place on a file (Tier 4 chunk 17)
+    /// Convert MBR<->GPT in place (Tier 4 chunk 17; files, or guarded devices)
     Convert {
-        /// File holding the disk image (never a live device path)
-        #[arg(long)]
+        /// File holding the disk image
+        #[arg(long, default_value = "")]
         file: PathBuf,
+        /// Raw device path (destructive; needs --disk-id + --type-disk-id)
+        #[arg(long, default_value_t = String::new())]
+        device: String,
         /// gpt | mbr
         #[arg(long)]
         to: String,
+        /// Target disk id for --device
+        #[arg(long, default_value_t = String::new())]
+        disk_id: String,
+        /// Retype the disk id to prove intent (must equal --disk-id)
+        #[arg(long, default_value_t = String::new())]
+        type_disk_id: String,
     },
     /// Show what growing a partition to the end would do; writes nothing
     ResizePlan {
@@ -365,14 +374,23 @@ enum PartitionCmd {
         #[arg(long, default_value_t = 0)]
         index: usize,
     },
-    /// Grow a partition entry to the end of usable space (Tier 4 chunk 17)
+    /// Grow a partition entry to the end of usable space (Tier 4, files or guarded devices)
     Resize {
-        /// File holding the disk image (never a live device path)
-        #[arg(long)]
+        /// File holding the disk image
+        #[arg(long, default_value = "")]
         file: PathBuf,
         /// 0-based partition index among non-empty entries
         #[arg(long, default_value_t = 0)]
         index: usize,
+        /// Raw device path (destructive; needs --disk-id + --type-disk-id)
+        #[arg(long, default_value_t = String::new())]
+        device: String,
+        /// Target disk id for --device
+        #[arg(long, default_value_t = String::new())]
+        disk_id: String,
+        /// Retype the disk id to prove intent (must equal --disk-id)
+        #[arg(long, default_value_t = String::new())]
+        type_disk_id: String,
     },
 }
 
@@ -1451,6 +1469,74 @@ pub fn partition_resize(file: &Path, index: usize) -> Value {
     }
 }
 
+fn check_device_target(device: &str, disk_id: &str, type_disk_id: &str) -> Result<String, Value> {
+    if device.trim().is_empty() {
+        return Err(json!({"error": "pass --file <path> or --device <path>"}));
+    }
+    if disk_id.trim().is_empty() || type_disk_id.trim().is_empty() {
+        return Err(json!({"error": "--device needs --disk-id and --type-disk-id"}));
+    }
+    if disk_id.trim() != type_disk_id.trim() {
+        return Err(json!({"error": "typed disk id does not match --disk-id; refused"}));
+    }
+    Ok(disk_id.trim().to_string())
+}
+
+/// Convert on a file or, with a typed disk id, on a raw device.
+pub fn partition_convert_target(
+    file: &Path,
+    device: &str,
+    to: &str,
+    disk_id: &str,
+    type_disk_id: &str,
+) -> Value {
+    if !device.trim().is_empty() {
+        let id = match check_device_target(device, disk_id, type_disk_id) {
+            Ok(id) => id,
+            Err(e) => return e,
+        };
+        let r = match to {
+            "gpt" => lifeboat_win::convert_device_to_gpt(Path::new(device), &id),
+            "mbr" => lifeboat_win::convert_device_to_mbr(Path::new(device), &id),
+            other => {
+                return json!({"error": format!("unknown target '{other}': use gpt or mbr")});
+            }
+        };
+        return match r {
+            Ok(report) => json!({"converted": report.file.clone(), "report": report}),
+            Err(e) => json!({"error": e.to_string()}),
+        };
+    }
+    if file.as_os_str().is_empty() {
+        return json!({"error": "pass --file <path> or --device <path>"});
+    }
+    partition_convert(file, to)
+}
+
+/// Resize on a file or, with a typed disk id, on a raw device.
+pub fn partition_resize_target(
+    file: &Path,
+    index: usize,
+    device: &str,
+    disk_id: &str,
+    type_disk_id: &str,
+) -> Value {
+    if !device.trim().is_empty() {
+        let id = match check_device_target(device, disk_id, type_disk_id) {
+            Ok(id) => id,
+            Err(e) => return e,
+        };
+        return match lifeboat_win::resize_device(Path::new(device), index, &id) {
+            Ok(report) => json!({"resized": report.file.clone(), "report": report}),
+            Err(e) => json!({"error": e.to_string()}),
+        };
+    }
+    if file.as_os_str().is_empty() {
+        return json!({"error": "pass --file <path> or --device <path>"});
+    }
+    partition_resize(file, index)
+}
+
 /// List driver packages under a directory. Read-only.
 pub fn driver_list(dir: &Path) -> Value {
     match lifeboat_rescue::drivers::list_drivers(dir) {
@@ -2191,11 +2277,35 @@ fn main() {
             PartitionCmd::ConvertPlan { file, to } => {
                 print_json(&partition_convert_plan(&file, &to))
             }
-            PartitionCmd::Convert { file, to } => print_json(&partition_convert(&file, &to)),
+            PartitionCmd::Convert {
+                file,
+                device,
+                to,
+                disk_id,
+                type_disk_id,
+            } => print_json(&partition_convert_target(
+                &file,
+                &device,
+                &to,
+                &disk_id,
+                &type_disk_id,
+            )),
             PartitionCmd::ResizePlan { file, index } => {
                 print_json(&partition_resize_plan(&file, index))
             }
-            PartitionCmd::Resize { file, index } => print_json(&partition_resize(&file, index)),
+            PartitionCmd::Resize {
+                file,
+                index,
+                device,
+                disk_id,
+                type_disk_id,
+            } => print_json(&partition_resize_target(
+                &file,
+                index,
+                &device,
+                &disk_id,
+                &type_disk_id,
+            )),
         },
         Cmd::Driver { cmd } => match cmd {
             DriverCmd::List { dir } => print_json(&driver_list(&dir)),
