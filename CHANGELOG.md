@@ -1,5 +1,17 @@
 # Changelog
 
+## 2026-12-05 - v0.1.0-alpha released (pre-release)
+- First push to origin (main in sync), tag `v0.1.0-alpha`, GitHub pre-release
+  with release-built `lifeboat-mcp.exe` (31 MB) + `lifeboat-app.exe` (33 MB).
+- Notes state the honest scope: proven backup maker, not yet a recovery
+  guarantee (no rescue-boot restore yet; no BitLocker/NAS/Server).
+
+## 2026-11-30 - Tier 4 chunk 19: delta image restore (160 tests)
+- `image restore --delta` (block compare, skip identical); device entry
+  points for convert/resize behind typed disk-id guards (zero live reps yet).
+- Live (files): full restore 100,007 B; identical delta skips all;
+  shifted-stream rewrite verified byte-correct in the target.
+
 ## 2026-11-30 - Tier 4 chunk 18: universal restore via DISM (159 tests)
 - `driver list|inject-plan|inject`; MCP plan-only. Live: 785 real packages
   enumerated; DISM Error 740 surfaced honestly unelevated. Full injection
