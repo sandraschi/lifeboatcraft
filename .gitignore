@@ -10,3 +10,7 @@ data/
 *.sqlite3
 *.db*
 coverage/
+
+# editor and agent backup files
+*.bak-*
+*.bak_*
