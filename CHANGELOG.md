@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-12-09 - Tier 5 chunk 21: OpenDAL remote chunk stores (182 tests)
+- `ChunkStore` trait; `FileStore` refactored onto shared `Sealer` (unchanged
+  behavior); `AnyStore` routes local paths vs `opendal:` URLs; `--opt`
+  key=value on CLI, `opts` object on MCP; credentials via env only.
+- Live (unelevated): `opendal:fs` create/check/export round-trip, `.enc` at
+  rest, wrong-password honest failure, remote GC verified.
+- S3/WebDAV untested (no servers here): documented, not claimed.
+
 ## 2026-12-09 - Tier 5 chunk 20: repo URL backends (164 tests)
 - `repo` accepts local paths/UNC (fast path, unchanged) or backend URLs
   (`opendal:`, `rclone:`, `rest:`) with repeatable `--opt key=value` / MCP
