@@ -41,7 +41,7 @@ fn image_raw_range(
     disk: u32,
     offset: u64,
     len: u64,
-    store: &lifeboat_image::store::FileStore,
+    store: &dyn lifeboat_image::store::ChunkStore,
     kind: lifeboat_image::ImageKind,
     source_label: &str,
 ) -> Result<lifeboat_image::ImageFile, WinError> {
@@ -119,7 +119,7 @@ fn image_raw_range(
 /// Windows partition goes through VSS; ESP/MSR are read raw.
 pub fn image_system(
     out_dir: &Path,
-    store: &lifeboat_image::store::FileStore,
+    store: &dyn lifeboat_image::store::ChunkStore,
     disk: Option<u32>,
     max_bytes: u64,
     allow_large: bool,

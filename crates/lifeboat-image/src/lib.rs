@@ -142,7 +142,7 @@ fn io_err(context: &str, e: impl std::fmt::Display) -> ImageError {
 /// Feed one byte stream into the store in CHUNK_BYTES pieces.
 pub fn write_stream<R: Read>(
     reader: R,
-    store: &store::FileStore,
+    store: &dyn store::ChunkStore,
     kind: ImageKind,
     parent: Option<String>,
 ) -> Result<ImageFile, ImageError> {
@@ -217,7 +217,7 @@ pub fn write_stream<R: Read>(
 /// so the file set is recoverable without a catalogue.
 pub fn create_image_from_dir(
     dir: &Path,
-    store: &store::FileStore,
+    store: &dyn store::ChunkStore,
     kind: ImageKind,
     parent: Option<String>,
 ) -> Result<ImageFile, ImageError> {
@@ -310,7 +310,7 @@ fn collect_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), ImageError> {
 }
 
 /// Re-hash every chunk. Returns verified payload bytes. Any failure is an error.
-pub fn verify_image(image: &ImageFile, store: &store::FileStore) -> Result<u64, ImageError> {
+pub fn verify_image(image: &ImageFile, store: &dyn store::ChunkStore) -> Result<u64, ImageError> {
     image.header.validate()?;
     if image.chunks.len() as u32 != image.header.chunk_count {
         return Err(ImageError::HostileInput(
@@ -342,7 +342,7 @@ pub fn verify_image(image: &ImageFile, store: &store::FileStore) -> Result<u64, 
 /// Returns bytes written.
 pub fn extract_image<W: Write>(
     image: &ImageFile,
-    store: &store::FileStore,
+    store: &dyn store::ChunkStore,
     writer: &mut W,
 ) -> Result<u64, ImageError> {
     verify_image(image, store)?;

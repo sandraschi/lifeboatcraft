@@ -155,7 +155,7 @@ pub fn plan_restore(image: &ImageFile, target: &RestoreTarget) -> Result<Restore
 /// existing target is re-read and identical chunks are skipped.
 fn copy_chunks(
     image: &lifeboat_image::ImageFile,
-    store: &lifeboat_image::store::FileStore,
+    store: &dyn lifeboat_image::store::ChunkStore,
     cbytes: u64,
     target: &mut std::fs::File,
     delta: bool,
@@ -237,7 +237,7 @@ pub struct RestoreReport {
 /// `delta`, unchanged chunks are left in place.
 pub fn restore_to_file(
     image: &ImageFile,
-    store: &lifeboat_image::store::FileStore,
+    store: &dyn lifeboat_image::store::ChunkStore,
     path: &Path,
     delta: bool,
 ) -> Result<RestoreReport, WinError> {
@@ -290,7 +290,7 @@ pub fn restore_to_file(
 /// `delta`, unchanged pieces are left in place.
 pub fn restore_to_volume(
     image: &ImageFile,
-    store: &lifeboat_image::store::FileStore,
+    store: &dyn lifeboat_image::store::ChunkStore,
     device: &str,
     disk_id: &str,
     delta: bool,
@@ -333,6 +333,7 @@ pub fn restore_to_volume(
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+    use lifeboat_image::store::ChunkStore;
 
     fn tmpdir(tag: &str) -> PathBuf {
         let p = std::env::temp_dir().join(std::format!(

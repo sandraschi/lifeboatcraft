@@ -137,7 +137,10 @@ enum ImageCmd {
         from: PathBuf,
         /// Chunk store directory (created)
         #[arg(long)]
-        store: PathBuf,
+        store: String,
+        /// Backend option key=value (repeatable; e.g. --opt root=C:\r1)
+        #[arg(long)]
+        opt: Vec<String>,
         /// Output descriptor path (*.image.json)
         #[arg(long)]
         out: PathBuf,
@@ -158,7 +161,10 @@ enum ImageCmd {
         dir: PathBuf,
         /// Chunk store directory
         #[arg(long)]
-        store: PathBuf,
+        store: String,
+        /// Backend option key=value (repeatable; e.g. --opt root=C:\r1)
+        #[arg(long)]
+        opt: Vec<String>,
         /// Descriptors to keep (1..=10000)
         #[arg(long, default_value_t = 3)]
         keep_last: usize,
@@ -173,7 +179,10 @@ enum ImageCmd {
         volume: String,
         /// Chunk store directory (created)
         #[arg(long)]
-        store: PathBuf,
+        store: String,
+        /// Backend option key=value (repeatable; e.g. --opt root=C:\r1)
+        #[arg(long)]
+        opt: Vec<String>,
         /// Output descriptor path (*.image.json)
         #[arg(long)]
         out: PathBuf,
@@ -191,7 +200,10 @@ enum ImageCmd {
         out_dir: PathBuf,
         /// Chunk store directory (created)
         #[arg(long)]
-        store: PathBuf,
+        store: String,
+        /// Backend option key=value (repeatable; e.g. --opt root=C:\r1)
+        #[arg(long)]
+        opt: Vec<String>,
         /// Disk number (default: the Windows system disk)
         #[arg(long)]
         disk: Option<u32>,
@@ -209,7 +221,10 @@ enum ImageCmd {
         image: PathBuf,
         /// Chunk store directory
         #[arg(long)]
-        store: PathBuf,
+        store: String,
+        /// Backend option key=value (repeatable; e.g. --opt root=C:\r1)
+        #[arg(long)]
+        opt: Vec<String>,
         /// Output path (*.vhdx)
         #[arg(long)]
         out: PathBuf,
@@ -227,7 +242,10 @@ enum ImageCmd {
         image: PathBuf,
         /// Chunk store directory
         #[arg(long)]
-        store: PathBuf,
+        store: String,
+        /// Backend option key=value (repeatable; e.g. --opt root=C:\r1)
+        #[arg(long)]
+        opt: Vec<String>,
         /// Env var holding the store password (if encrypted)
         #[arg(long, default_value_t = String::new())]
         password_env: String,
@@ -239,7 +257,10 @@ enum ImageCmd {
         image: PathBuf,
         /// Chunk store directory
         #[arg(long)]
-        store: PathBuf,
+        store: String,
+        /// Backend option key=value (repeatable; e.g. --opt root=C:\r1)
+        #[arg(long)]
+        opt: Vec<String>,
         /// Target file (safe path: VHDX or raw file under test)
         #[arg(long)]
         to_file: Option<PathBuf>,
@@ -260,7 +281,10 @@ enum ImageCmd {
         image: PathBuf,
         /// Chunk store directory
         #[arg(long)]
-        store: PathBuf,
+        store: String,
+        /// Backend option key=value (repeatable; e.g. --opt root=C:\r1)
+        #[arg(long)]
+        opt: Vec<String>,
         /// Target file (safe path: VHDX or raw file under test)
         #[arg(long)]
         to_file: Option<PathBuf>,
@@ -479,7 +503,10 @@ enum RescueCmd {
         image: PathBuf,
         /// Chunk store directory
         #[arg(long)]
-        store: PathBuf,
+        store: String,
+        /// Backend option key=value (repeatable; e.g. --opt root=C:\r1)
+        #[arg(long)]
+        opt: Vec<String>,
         /// Work directory for gate.vhdx + script (absolute, non-system)
         #[arg(long)]
         workdir: PathBuf,
@@ -784,14 +811,19 @@ fn read_password_opt(env_name: &str) -> Result<Option<String>, Value> {
     Ok(Some(read_password(env_name)?))
 }
 
-fn open_store(dir: &Path, password_env: &str) -> Result<lifeboat_image::store::FileStore, Value> {
-    match read_password_opt(password_env)? {
-        Some(pw) => lifeboat_image::store::FileStore::open_encrypted(dir, &pw)
-            .map_err(|e| json!({"error": e.to_string()})),
-        None => {
-            lifeboat_image::store::FileStore::open(dir).map_err(|e| json!({"error": e.to_string()}))
-        }
-    }
+fn open_store(
+    location: &str,
+    password_env: &str,
+    opts: &std::collections::BTreeMap<String, String>,
+) -> Result<lifeboat_image::store::AnyStore, Value> {
+    let pw = read_password_opt(password_env)?.unwrap_or_default();
+    let pw_opt = if pw.is_empty() {
+        None
+    } else {
+        Some(pw.as_str())
+    };
+    lifeboat_image::store::open_any(location, pw_opt, opts)
+        .map_err(|e| json!({"error": e.to_string()}))
 }
 
 fn parse_kind(raw: &str) -> Result<lifeboat_image::ImageKind, Value> {
@@ -807,13 +839,14 @@ fn parse_kind(raw: &str) -> Result<lifeboat_image::ImageKind, Value> {
 
 fn image_create(
     from: &Path,
-    store_dir: &Path,
+    store: &str,
     out: &Path,
     password_env: &str,
     kind: &str,
     parent: Option<&Path>,
+    opts: &Opts,
 ) -> Value {
-    let store = match open_store(store_dir, password_env) {
+    let store = match open_store(store, password_env, opts) {
         Ok(s) => s,
         Err(e) => return e,
     };
@@ -855,8 +888,8 @@ fn image_create(
     }
 }
 
-fn image_forget(dir: &Path, store_dir: &Path, keep: usize, password_env: &str) -> Value {
-    let store = match open_store(store_dir, password_env) {
+fn image_forget(dir: &Path, store: &str, keep: usize, password_env: &str, opts: &Opts) -> Value {
+    let store = match open_store(store, password_env, opts) {
         Ok(s) => s,
         Err(e) => return e,
     };
@@ -1003,11 +1036,12 @@ fn execute_schedule(s: &lifeboat_core::schedule::Schedule) -> Value {
         let desc = PathBuf::from(&s.target).join("..").join(&desc_name);
         return image_create(
             &PathBuf::from(&s.source),
-            &PathBuf::from(&s.target),
+            &s.target,
             &desc,
             &s.password_env,
             "full",
             None,
+            &empty_opts(),
         );
     }
     json!({"error": std::format!("unknown schedule kind: {}", s.kind)})
@@ -1028,12 +1062,12 @@ fn need_confirm(args: &Value, tool: &str) -> Option<Value> {
     }
 }
 
-fn image_check(image_path: &Path, store_dir: &Path, password_env: &str) -> Value {
+fn image_check(image_path: &Path, store: &str, password_env: &str, opts: &Opts) -> Value {
     let image = match read_image_file(image_path) {
         Ok(i) => i,
         Err(e) => return json!({"error": e}),
     };
-    let store = match open_store(store_dir, password_env) {
+    let store = match open_store(store, password_env, opts) {
         Ok(s) => s,
         Err(e) => return e,
     };
@@ -1231,10 +1265,11 @@ pub struct BootGateOpts {
 /// elevation; without it the script reports access denied honestly.
 pub fn rescue_boot_gate(
     image_path: &Path,
-    store_dir: &Path,
+    store: &str,
     workdir: &Path,
     opts: &BootGateOpts,
     password_env: &str,
+    backend_opts: &Opts,
 ) -> Value {
     let plan = match lifeboat_rescue::bootgate::plan_boot_gate(
         workdir,
@@ -1253,10 +1288,11 @@ pub fn rescue_boot_gate(
     // what `image export` produces. A raw placed-bytes file is not attachable.
     let exp = image_export(
         image_path,
-        store_dir,
+        store,
         &plan.config.vhdx_path,
         false,
         password_env,
+        backend_opts,
     );
     if exp.get("error").is_some() {
         return exp;
@@ -1333,17 +1369,18 @@ fn restore_target_from(
 /// Show what a restore would write; touches nothing.
 pub fn image_restore_plan(
     image_path: &Path,
-    store_dir: &Path,
+    store: &str,
     to_file: Option<&Path>,
     to_device: Option<&str>,
     disk_id: &str,
     password_env: &str,
+    opts: &Opts,
 ) -> Value {
     let image = match read_image_file(image_path) {
         Ok(i) => i,
         Err(e) => return json!({"error": e}),
     };
-    let _store = match open_store(store_dir, password_env) {
+    let _store = match open_store(store, password_env, opts) {
         Ok(s) => s,
         Err(e) => return e,
     };
@@ -1362,13 +1399,14 @@ pub fn image_restore_plan(
 /// Arguments for `image restore` (bundled: clippy allows 7 args max).
 pub struct RestoreArgs {
     pub image: PathBuf,
-    pub store: PathBuf,
+    pub store: String,
     pub to_file: Option<PathBuf>,
     pub to_device: Option<String>,
     pub disk_id: String,
     pub type_disk_id: String,
     pub password_env: String,
     pub delta: bool,
+    pub opts: Opts,
 }
 
 pub fn image_restore(args: &RestoreArgs) -> Value {
@@ -1376,7 +1414,7 @@ pub fn image_restore(args: &RestoreArgs) -> Value {
         Ok(i) => i,
         Err(e) => return json!({"error": e}),
     };
-    let store = match open_store(&args.store, &args.password_env) {
+    let store = match open_store(&args.store, &args.password_env, &args.opts) {
         Ok(s) => s,
         Err(e) => return e,
     };
@@ -1646,12 +1684,13 @@ pub fn driver_inject(windows: &Path, drivers: &Path, force_unsigned: bool) -> Va
 
 fn image_system(
     out_dir: &Path,
-    store_dir: &Path,
+    store: &str,
     disk: Option<u32>,
     password_env: &str,
     allow_large: bool,
+    opts: &Opts,
 ) -> Value {
-    let store = match open_store(store_dir, password_env) {
+    let store = match open_store(store, password_env, opts) {
         Ok(s) => s,
         Err(e) => return e,
     };
@@ -1693,12 +1732,13 @@ fn volume_bitmap(volume: &str, max_runs: usize) -> Value {
 
 fn image_from_volume(
     volume: &str,
-    store_dir: &Path,
+    store: &str,
     out: &Path,
     allow_large: bool,
     password_env: &str,
+    opts: &Opts,
 ) -> Value {
-    let store = match open_store(store_dir, password_env) {
+    let store = match open_store(store, password_env, opts) {
         Ok(s) => s,
         Err(e) => return e,
     };
@@ -1731,16 +1771,17 @@ fn image_from_volume(
 
 fn image_export(
     image_path: &Path,
-    store_dir: &Path,
+    store: &str,
     out: &Path,
     allow_large: bool,
     password_env: &str,
+    opts: &Opts,
 ) -> Value {
     let image = match read_image_file(image_path) {
         Ok(i) => i,
         Err(e) => return json!({"error": e}),
     };
-    let store = match open_store(store_dir, password_env) {
+    let store = match open_store(store, password_env, opts) {
         Ok(s) => s,
         Err(e) => return e,
     };
@@ -1787,15 +1828,15 @@ fn tools_list() -> Value {
             {"name": "repo_restore", "description": "Restore a snapshot into an empty dir (local or URL + opts). Args: {repo, snapshot, to, password_env, opts?, confirm}."},
             {"name": "repo_check", "description": "Verify a repo (local or URL + opts). Args: {repo, password_env, opts?}."},
             {"name": "repo_forget", "description": "Keep newest N snapshots (local or URL + opts). Args: {repo, keep_last?, password_env, opts?, confirm}."},
-            {"name": "image_create", "description": "Image a dir (full|incremental|differential + parent). Args: {from, store, out, password_env?, kind?, parent?, confirm}."},
-            {"name": "image_forget", "description": "Keep newest N descriptors + GC unreferenced chunks. Args: {dir, store, keep_last?, password_env?, confirm}."},
-            {"name": "image_check", "description": "Re-hash every chunk. Args: {image, store, password_env?}."},
-            {"name": "image_from_volume", "description": "VSS-snapshot a drive and image used clusters (needs elevation). Args: {volume, store, out, allow_large?, password_env?, confirm}."},
-            {"name": "image_export", "description": "Export an image as mountable dynamic VHDX. Args: {image, store, out, allow_large?, password_env?, confirm}."},
+            {"name": "image_create", "description": "Image a dir (full|incremental|differential + parent). Store: local path or opendal: URL + opts. Args: {from, store, out, password_env?, kind?, parent?, opts?, confirm}."},
+            {"name": "image_forget", "description": "Keep newest N descriptors + GC unreferenced chunks (local or remote store). Args: {dir, store, keep_last?, password_env?, opts?, confirm}."},
+            {"name": "image_check", "description": "Re-hash every chunk (local or remote store). Args: {image, store, password_env?, opts?}."},
+            {"name": "image_from_volume", "description": "VSS-snapshot a drive and image used clusters (needs elevation). Store: local or opendal: URL + opts. Args: {volume, store, out, allow_large?, password_env?, opts?, confirm}."},
+            {"name": "image_export", "description": "Export an image as mountable dynamic VHDX (local or remote store). Args: {image, store, out, allow_large?, password_env?, opts?, confirm}."},
             {"name": "volume_snapshot", "description": "Create a VSS snapshot (proof only, deleted on exit; needs elevation). Args: {volume, confirm}."},
             {"name": "volume_bitmap", "description": "List allocated cluster runs (needs elevation). Args: {volume, max_runs?}."},
             {"name": "system_describe", "description": "Show disks, partitions and roles (needs elevation for handles). Args: {}."},
-            {"name": "image_system", "description": "Image the boot set (ESP+MSR+Windows) of a disk (needs elevation). Args: {out_dir, store, disk?, password_env?, allow_large?, confirm}."},
+            {"name": "image_system", "description": "Image the boot set (ESP+MSR+Windows) of a disk (needs elevation). Store: local or opendal: URL + opts. Args: {out_dir, store, disk?, password_env?, allow_large?, opts?, confirm}."},
             {"name": "schedule_add", "description": "Add a scheduled task (prints schtasks line, registers nothing). Args: {name, kind?, source, target, password_env?, every?, day?, at?, confirm}."},
             {"name": "schedule_list", "description": "List scheduled tasks. Args: {}."},
             {"name": "schedule_rm", "description": "Remove a scheduled task. Args: {id, confirm}."},
@@ -1810,7 +1851,7 @@ fn tools_list() -> Value {
             {"name": "partition_resize_plan", "description": "Show what growing a partition to the end would do; writes nothing. Args: {file, index?}."},
             {"name": "driver_list", "description": "List driver packages (.inf) under a directory. Args: {dir}."},
             {"name": "driver_inject_plan", "description": "Show the DISM injection step for an offline Windows; executes nothing. Args: {windows, drivers}."},
-            {"name": "image_restore_plan", "description": "Show what a restore would write; touches nothing. Args: {image, store, to_file?, to_device?, disk_id?, password_env?}."},
+            {"name": "image_restore_plan", "description": "Show what a restore would write; touches nothing (local or remote store). Args: {image, store, to_file?, to_device?, disk_id?, password_env?, opts?}."},
         ]
     })
 }
@@ -1930,61 +1971,85 @@ fn call_tool(name: &str, args: &Value) -> Value {
             },
             Err(e) => e,
         },
-        "image_create" | "image.create" => image_create(
-            &PathBuf::from(arg_str(args, "from", ".")),
-            &PathBuf::from(arg_str(args, "store", ".")),
-            &PathBuf::from(arg_str(args, "out", "image.json")),
-            &arg_str(args, "password_env", ""),
-            &arg_str(args, "kind", "full"),
-            args.get("parent")
-                .and_then(|v| v.as_str())
-                .map(PathBuf::from)
-                .as_deref(),
-        ),
-        "image_forget" | "image.forget" => image_forget(
-            &PathBuf::from(arg_str(args, "dir", ".")),
-            &PathBuf::from(arg_str(args, "store", ".")),
-            args.get("keep_last").and_then(|v| v.as_u64()).unwrap_or(3) as usize,
-            &arg_str(args, "password_env", ""),
-        ),
-        "image_check" | "image.check" => image_check(
-            &PathBuf::from(arg_str(args, "image", ".")),
-            &PathBuf::from(arg_str(args, "store", ".")),
-            &arg_str(args, "password_env", ""),
-        ),
-        "image_from_volume" | "image.from_volume" => image_from_volume(
-            &arg_str(args, "volume", "C:"),
-            &PathBuf::from(arg_str(args, "store", ".")),
-            &PathBuf::from(arg_str(args, "out", "volume.image.json")),
-            args.get("allow_large")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false),
-            &arg_str(args, "password_env", ""),
-        ),
-        "image_export" | "image.export" => image_export(
-            &PathBuf::from(arg_str(args, "image", ".")),
-            &PathBuf::from(arg_str(args, "store", ".")),
-            &PathBuf::from(arg_str(args, "out", "export.vhdx")),
-            args.get("allow_large")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false),
-            &arg_str(args, "password_env", ""),
-        ),
+        "image_create" | "image.create" => match arg_opts(args) {
+            Ok(opts) => image_create(
+                &PathBuf::from(arg_str(args, "from", ".")),
+                &arg_str(args, "store", "."),
+                &PathBuf::from(arg_str(args, "out", "image.json")),
+                &arg_str(args, "password_env", ""),
+                &arg_str(args, "kind", "full"),
+                args.get("parent")
+                    .and_then(|v| v.as_str())
+                    .map(PathBuf::from)
+                    .as_deref(),
+                &opts,
+            ),
+            Err(e) => e,
+        },
+        "image_forget" | "image.forget" => match arg_opts(args) {
+            Ok(opts) => image_forget(
+                &PathBuf::from(arg_str(args, "dir", ".")),
+                &arg_str(args, "store", "."),
+                args.get("keep_last").and_then(|v| v.as_u64()).unwrap_or(3) as usize,
+                &arg_str(args, "password_env", ""),
+                &opts,
+            ),
+            Err(e) => e,
+        },
+        "image_check" | "image.check" => match arg_opts(args) {
+            Ok(opts) => image_check(
+                &PathBuf::from(arg_str(args, "image", ".")),
+                &arg_str(args, "store", "."),
+                &arg_str(args, "password_env", ""),
+                &opts,
+            ),
+            Err(e) => e,
+        },
+        "image_from_volume" | "image.from_volume" => match arg_opts(args) {
+            Ok(opts) => image_from_volume(
+                &arg_str(args, "volume", "C:"),
+                &arg_str(args, "store", "."),
+                &PathBuf::from(arg_str(args, "out", "volume.image.json")),
+                args.get("allow_large")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false),
+                &arg_str(args, "password_env", ""),
+                &opts,
+            ),
+            Err(e) => e,
+        },
+        "image_export" | "image.export" => match arg_opts(args) {
+            Ok(opts) => image_export(
+                &PathBuf::from(arg_str(args, "image", ".")),
+                &arg_str(args, "store", "."),
+                &PathBuf::from(arg_str(args, "out", "export.vhdx")),
+                args.get("allow_large")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false),
+                &arg_str(args, "password_env", ""),
+                &opts,
+            ),
+            Err(e) => e,
+        },
         "volume_snapshot" | "volume.snapshot" => volume_snapshot(&arg_str(args, "volume", "C:")),
         "volume_bitmap" | "volume.bitmap" => volume_bitmap(
             &arg_str(args, "volume", "C:"),
             args.get("max_runs").and_then(|v| v.as_u64()).unwrap_or(20) as usize,
         ),
         "system_describe" | "system.describe" => system_describe(),
-        "image_system" | "image.system" => image_system(
-            &PathBuf::from(arg_str(args, "out_dir", "system-image")),
-            &PathBuf::from(arg_str(args, "store", ".")),
-            args.get("disk").and_then(|v| v.as_u64()).map(|d| d as u32),
-            &arg_str(args, "password_env", ""),
-            args.get("allow_large")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false),
-        ),
+        "image_system" | "image.system" => match arg_opts(args) {
+            Ok(opts) => image_system(
+                &PathBuf::from(arg_str(args, "out_dir", "system-image")),
+                &arg_str(args, "store", "."),
+                args.get("disk").and_then(|v| v.as_u64()).map(|d| d as u32),
+                &arg_str(args, "password_env", ""),
+                args.get("allow_large")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false),
+                &opts,
+            ),
+            Err(e) => e,
+        },
         "schedule_add" | "schedule.add" => schedule_add(
             &arg_str(args, "name", ""),
             &arg_str(args, "kind", "image"),
@@ -2077,20 +2142,24 @@ fn call_tool(name: &str, args: &Value) -> Value {
         ),
         // MCP plans injections but never executes them: DISM writes to an
         // offline image from an agent session is outside the safety model.
-        "image_restore_plan" | "image.restore_plan" => {
-            let to_file = args
-                .get("to_file")
-                .and_then(|v| v.as_str())
-                .map(PathBuf::from);
-            image_restore_plan(
-                &PathBuf::from(arg_str(args, "image", ".")),
-                &PathBuf::from(arg_str(args, "store", ".")),
-                to_file.as_deref(),
-                args.get("to_device").and_then(|v| v.as_str()),
-                &arg_str(args, "disk_id", ""),
-                &arg_str(args, "password_env", ""),
-            )
-        }
+        "image_restore_plan" | "image.restore_plan" => match arg_opts(args) {
+            Ok(opts) => {
+                let to_file = args
+                    .get("to_file")
+                    .and_then(|v| v.as_str())
+                    .map(PathBuf::from);
+                image_restore_plan(
+                    &PathBuf::from(arg_str(args, "image", ".")),
+                    &arg_str(args, "store", "."),
+                    to_file.as_deref(),
+                    args.get("to_device").and_then(|v| v.as_str()),
+                    &arg_str(args, "disk_id", ""),
+                    &arg_str(args, "password_env", ""),
+                    &opts,
+                )
+            }
+            Err(e) => e,
+        },
         // MCP plans restores but never executes them: a volume write from an
         // agent session is outside the safety model, so this entry point is
         // deliberately absent here. Use image_restore_plan, or run the CLI
@@ -2243,64 +2312,94 @@ fn main() {
                 password_env,
                 kind,
                 parent,
-            } => print_json(&image_create(
-                &from,
-                &store,
-                &out,
-                &password_env,
-                &kind,
-                parent.as_deref(),
-            )),
+                opt,
+            } => match parse_opts(&opt) {
+                Ok(opts) => print_json(&image_create(
+                    &from,
+                    &store,
+                    &out,
+                    &password_env,
+                    &kind,
+                    parent.as_deref(),
+                    &opts,
+                )),
+                Err(e) => print_json(&e),
+            },
             ImageCmd::Forget {
                 dir,
                 store,
                 keep_last,
                 password_env,
-            } => print_json(&image_forget(&dir, &store, keep_last, &password_env)),
+                opt,
+            } => match parse_opts(&opt) {
+                Ok(opts) => {
+                    print_json(&image_forget(&dir, &store, keep_last, &password_env, &opts))
+                }
+                Err(e) => print_json(&e),
+            },
             ImageCmd::Check {
                 image,
                 store,
                 password_env,
-            } => print_json(&image_check(&image, &store, &password_env)),
+                opt,
+            } => match parse_opts(&opt) {
+                Ok(opts) => print_json(&image_check(&image, &store, &password_env, &opts)),
+                Err(e) => print_json(&e),
+            },
             ImageCmd::FromVolume {
                 volume,
                 store,
                 out,
                 allow_large,
                 password_env,
-            } => print_json(&image_from_volume(
-                &volume,
-                &store,
-                &out,
-                allow_large,
-                &password_env,
-            )),
+                opt,
+            } => match parse_opts(&opt) {
+                Ok(opts) => print_json(&image_from_volume(
+                    &volume,
+                    &store,
+                    &out,
+                    allow_large,
+                    &password_env,
+                    &opts,
+                )),
+                Err(e) => print_json(&e),
+            },
             ImageCmd::Export {
                 image,
                 store,
                 out,
                 allow_large,
                 password_env,
-            } => print_json(&image_export(
-                &image,
-                &store,
-                &out,
-                allow_large,
-                &password_env,
-            )),
+                opt,
+            } => match parse_opts(&opt) {
+                Ok(opts) => print_json(&image_export(
+                    &image,
+                    &store,
+                    &out,
+                    allow_large,
+                    &password_env,
+                    &opts,
+                )),
+                Err(e) => print_json(&e),
+            },
             ImageCmd::System {
                 out_dir,
                 store,
                 disk,
                 password_env,
                 allow_large,
-            } => print_json(&image_system(
-                &out_dir,
-                &store,
-                disk,
-                &password_env,
-                allow_large,
-            )),
+                opt,
+            } => match parse_opts(&opt) {
+                Ok(opts) => print_json(&image_system(
+                    &out_dir,
+                    &store,
+                    disk,
+                    &password_env,
+                    allow_large,
+                    &opts,
+                )),
+                Err(e) => print_json(&e),
+            },
             ImageCmd::RestorePlan {
                 image,
                 store,
@@ -2308,14 +2407,19 @@ fn main() {
                 to_device,
                 disk_id,
                 password_env,
-            } => print_json(&image_restore_plan(
-                &image,
-                &store,
-                to_file.as_deref(),
-                to_device.as_deref(),
-                &disk_id,
-                &password_env,
-            )),
+                opt,
+            } => match parse_opts(&opt) {
+                Ok(opts) => print_json(&image_restore_plan(
+                    &image,
+                    &store,
+                    to_file.as_deref(),
+                    to_device.as_deref(),
+                    &disk_id,
+                    &password_env,
+                    &opts,
+                )),
+                Err(e) => print_json(&e),
+            },
             ImageCmd::Restore {
                 image,
                 store,
@@ -2325,16 +2429,21 @@ fn main() {
                 type_disk_id,
                 delta,
                 password_env,
-            } => print_json(&image_restore(&RestoreArgs {
-                image,
-                store,
-                to_file,
-                to_device,
-                disk_id,
-                type_disk_id,
-                password_env,
-                delta,
-            })),
+                opt,
+            } => match parse_opts(&opt) {
+                Ok(opts) => print_json(&image_restore(&RestoreArgs {
+                    image,
+                    store,
+                    to_file,
+                    to_device,
+                    disk_id,
+                    type_disk_id,
+                    password_env,
+                    delta,
+                    opts,
+                })),
+                Err(e) => print_json(&e),
+            },
         },
         Cmd::Volume { cmd } => match cmd {
             VolumeCmd::Snapshot { volume } => print_json(&volume_snapshot(&volume)),
@@ -2364,21 +2473,26 @@ fn main() {
                 timeout_s,
                 execute,
                 password_env,
+                opt,
             } => {
                 if execute {
-                    let opts = BootGateOpts {
+                    let gopts = BootGateOpts {
                         vm,
                         memory_mb,
                         switch,
                         timeout_s,
                     };
-                    print_json(&rescue_boot_gate(
-                        &image,
-                        &store,
-                        &workdir,
-                        &opts,
-                        &password_env,
-                    ))
+                    match parse_opts(&opt) {
+                        Ok(backend_opts) => print_json(&rescue_boot_gate(
+                            &image,
+                            &store,
+                            &workdir,
+                            &gopts,
+                            &password_env,
+                            &backend_opts,
+                        )),
+                        Err(e) => print_json(&e),
+                    }
                 } else {
                     print_json(&rescue_boot_gate_plan(
                         &workdir, &vm, memory_mb, &switch, timeout_s,
@@ -2603,10 +2717,11 @@ mod tests {
         );
         let f = image_from_volume(
             "C:",
-            &PathBuf::from("D:/nope-store"),
+            "D:/nope-store",
             &PathBuf::from("D:/nope.json"),
             false,
             "",
+            &empty_opts(),
         );
         assert!(f.get("error").is_some() || f.get("image").is_some(), "{f}");
     }
@@ -2618,25 +2733,37 @@ mod tests {
         let from = base.join("src");
         std::fs::create_dir_all(&from).unwrap();
         std::fs::write(from.join("a.txt"), "image me").unwrap();
-        let store = base.join("store");
+        let store = base.join("store").to_string_lossy().into_owned();
         let out = base.join("test.image.json");
-        let v = image_create(&from, &store, &out, "", "full", None);
+        let v = image_create(&from, &store, &out, "", "full", None, &empty_opts());
         assert!(v.get("error").is_none(), "{v}");
         assert!(out.exists());
         // Incremental child links the parent; store dedupes identical bytes.
         std::fs::write(from.join("b.txt"), "more").unwrap();
         let out2 = base.join("test2.image.json");
-        let v2 = image_create(&from, &store, &out2, "", "incremental", Some(out.as_path()));
+        let v2 = image_create(
+            &from,
+            &store,
+            &out2,
+            "",
+            "incremental",
+            Some(out.as_path()),
+            &empty_opts(),
+        );
         assert!(v2.get("error").is_none(), "{v2}");
-        let c = image_check(&out2, &store, "");
+        let c = image_check(&out2, &store, "", &empty_opts());
         assert_eq!(c.get("ok").and_then(|o| o.as_bool()), Some(true), "{c}");
         // Bad kind and missing parent are clean errors, not panics.
-        assert!(image_create(&from, &store, &out2, "", "sideways", None)
-            .get("error")
-            .is_some());
-        assert!(image_create(&from, &store, &out2, "", "incremental", None)
-            .get("error")
-            .is_some());
+        assert!(
+            image_create(&from, &store, &out2, "", "sideways", None, &empty_opts())
+                .get("error")
+                .is_some()
+        );
+        assert!(
+            image_create(&from, &store, &out2, "", "incremental", None, &empty_opts())
+                .get("error")
+                .is_some()
+        );
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -2645,11 +2772,12 @@ mod tests {
         let base = std::env::temp_dir().join("lifeboat-mcp-image-missing");
         let v = image_create(
             &base.join("nope"),
-            &base.join("store"),
+            &base.join("store").to_string_lossy(),
             &base.join("out.json"),
             "",
             "full",
             None,
+            &empty_opts(),
         );
         assert!(v.get("error").is_some());
         let _ = std::fs::remove_dir_all(&base);
@@ -2662,20 +2790,28 @@ mod tests {
         let from = base.join("src");
         std::fs::create_dir_all(&from).unwrap();
         std::fs::write(from.join("a.txt"), "keep me").unwrap();
-        let store = base.join("store");
+        let store = base.join("store").to_string_lossy().into_owned();
         let d1 = base.join("a.image.json");
-        let v1 = image_create(&from, &store, &d1, "", "full", None);
+        let v1 = image_create(&from, &store, &d1, "", "full", None, &empty_opts());
         assert!(v1.get("error").is_none(), "{v1}");
         std::fs::write(from.join("b.txt"), "new file").unwrap();
         let d2 = base.join("b.image.json");
-        let v2 = image_create(&from, &store, &d2, "", "incremental", Some(d1.as_path()));
+        let v2 = image_create(
+            &from,
+            &store,
+            &d2,
+            "",
+            "incremental",
+            Some(d1.as_path()),
+            &empty_opts(),
+        );
         assert!(v2.get("error").is_none(), "{v2}");
-        let f = image_forget(&base, &store, 1, "");
+        let f = image_forget(&base, &store, 1, "", &empty_opts());
         assert!(f.get("forget").is_some(), "{f}");
         assert!(!d1.exists());
         assert!(d2.exists());
         // Child still verifies after the parent descriptor is gone (self-contained).
-        let c = image_check(&d2, &store, "");
+        let c = image_check(&d2, &store, "", &empty_opts());
         assert_eq!(c.get("ok").and_then(|o| o.as_bool()), Some(true), "{c}");
         let _ = std::fs::remove_dir_all(&base);
     }
@@ -2687,12 +2823,12 @@ mod tests {
         let from = base.join("src");
         std::fs::create_dir_all(&from).unwrap();
         std::fs::write(from.join("a.txt"), "export me").unwrap();
-        let store = base.join("store");
+        let store = base.join("store").to_string_lossy().into_owned();
         let desc = base.join("img.json");
-        let v = image_create(&from, &store, &desc, "", "full", None);
+        let v = image_create(&from, &store, &desc, "", "full", None, &empty_opts());
         assert!(v.get("error").is_none(), "{v}");
         let out = base.join("img.vhdx");
-        let e = image_export(&desc, &store, &out, false, "");
+        let e = image_export(&desc, &store, &out, false, "", &empty_opts());
         assert!(e.get("exported").is_some(), "{e}");
         assert!(out.exists());
         let _ = std::fs::remove_dir_all(&base);
@@ -2707,9 +2843,17 @@ mod tests {
         let from = base.join("src");
         std::fs::create_dir_all(&from).unwrap();
         std::fs::write(from.join("a.txt"), "encrypted me").unwrap();
-        let store = base.join("store");
+        let store = base.join("store").to_string_lossy().into_owned();
         let out = base.join("enc.image.json");
-        let v = image_create(&from, &store, &out, "LIFEBOAT_TEST_PW", "full", None);
+        let v = image_create(
+            &from,
+            &store,
+            &out,
+            "LIFEBOAT_TEST_PW",
+            "full",
+            None,
+            &empty_opts(),
+        );
         assert!(v.get("error").is_none(), "{v}");
         assert!(
             v.get("image")
@@ -2718,14 +2862,14 @@ mod tests {
                 == Some(true),
             "{v}"
         );
-        let c = image_check(&out, &store, "LIFEBOAT_TEST_PW");
+        let c = image_check(&out, &store, "LIFEBOAT_TEST_PW", &empty_opts());
         assert_eq!(c.get("ok").and_then(|o| o.as_bool()), Some(true), "{c}");
         // Wrong password fails cleanly.
         std::env::set_var("LIFEBOAT_TEST_PW_WRONG", "nope");
-        let c2 = image_check(&out, &store, "LIFEBOAT_TEST_PW_WRONG");
+        let c2 = image_check(&out, &store, "LIFEBOAT_TEST_PW_WRONG", &empty_opts());
         assert!(c2.get("error").is_some());
         // No password fails cleanly.
-        let c3 = image_check(&out, &store, "");
+        let c3 = image_check(&out, &store, "", &empty_opts());
         assert!(c3.get("error").is_some());
         std::env::remove_var("LIFEBOAT_TEST_PW");
         std::env::remove_var("LIFEBOAT_TEST_PW_WRONG");
@@ -2852,8 +2996,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(&base).unwrap();
         std::fs::write(base.join("old.image.json"), "{}").unwrap();
-        let store = base.join("store");
-        let r3 = image_system(&base, &store, None, "", false);
+        let store = base.join("store").to_string_lossy().into_owned();
+        let r3 = image_system(&base, &store, None, "", false, &empty_opts());
         assert!(r3.get("error").is_some());
         let _ = std::fs::remove_dir_all(&base);
     }
@@ -2949,10 +3093,11 @@ mod tests {
         };
         let r = rescue_boot_gate(
             Path::new("C:\\Temp\\lb-gate-nope\\missing.image.json"),
-            Path::new("C:\\Temp\\lb-gate-nope\\store"),
+            "C:\\Temp\\lb-gate-nope\\store",
             Path::new("C:\\Temp\\lb-gate-nope"),
             &opts,
             "",
+            &empty_opts(),
         );
         assert!(r.get("error").is_some(), "{r}");
         // No gate artifacts: no VHDX, no VM script (the store dir itself may

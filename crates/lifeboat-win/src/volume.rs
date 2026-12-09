@@ -326,7 +326,7 @@ pub fn used_runs(volume: &str) -> Result<Vec<(u64, u64)>, WinError> {
 /// Refuses volumes with more than `max_bytes` allocated unless `allow_large`.
 pub fn image_volume(
     volume: &str,
-    store: &lifeboat_image::store::FileStore,
+    store: &dyn lifeboat_image::store::ChunkStore,
     kind: lifeboat_image::ImageKind,
     max_bytes: u64,
     allow_large: bool,
@@ -341,7 +341,7 @@ pub fn image_volume(
 fn image_open_snapshot(
     root: &str,
     snap: &VssSnapshot,
-    store: &lifeboat_image::store::FileStore,
+    store: &dyn lifeboat_image::store::ChunkStore,
     kind: lifeboat_image::ImageKind,
     cbytes: u64,
     max_bytes: u64,
