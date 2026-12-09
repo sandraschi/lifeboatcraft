@@ -1,8 +1,10 @@
 #![forbid(unsafe_code)]
-//! rustic-backed file repositories (Tier 1 chunk 5). Local disks only; NAS/cloud Tier 5.
+//! rustic-backed file repositories (Tier 1 chunk 5; Tier 5 chunk 20: URL backends).
 //! Engine: rustic_core + rustic_backend (restic repository format; verify with stock `restic check`).
+//! Local paths (including UNC) use LocalBackend directly; anything else goes
+//! through rustic_backend's URL dispatch (`opendal:`, `rclone:`, `rest:`).
 
-use rustic_backend::LocalBackend;
+use rustic_backend::{BackendOptions, LocalBackend};
 use rustic_core::{
     BackupOptions, CheckOptions, ConfigOptions, Credentials, IndexedFullStatus, KeyOptions,
     LocalDestination, LsOptions, PathList, Repository, RepositoryBackends, RepositoryOptions,
@@ -52,30 +54,72 @@ fn repo_dir_str(dir: &Path) -> Result<String, RepoError> {
     Ok(if s.ends_with('/') { s } else { s + "/" })
 }
 
-fn repository_backends(repo_dir: &Path) -> Result<RepositoryBackends, RepoError> {
-    let raw = repo_dir.to_string_lossy();
-    if raw.trim().is_empty() || raw.len() > 512 {
+/// True for Windows drive paths (`C:/...`), UNC (`\\...`) and existing local
+/// directories: all three are local backends. Everything else is a URL for
+/// rustic_backend's dispatch (`opendal:`, `rclone:`, `rest:`).
+fn is_local_location(location: &str) -> bool {
+    let t = location.trim();
+    if t.len() < 2 {
+        return false;
+    }
+    let b = t.as_bytes();
+    // Drive letter (`C:/`, `C:\`) or UNC (`\\server\share`).
+    if b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' {
+        return true;
+    }
+    if t.starts_with(r"\\") {
+        return true;
+    }
+    // An existing local directory is local no matter what it is called.
+    std::path::Path::new(t).is_dir()
+}
+
+fn check_location(location: &str) -> Result<(), RepoError> {
+    let t = location.trim();
+    if t.is_empty() || t.len() > 1024 {
         return Err(RepoError::HostileInput(
-            "repository path must be 1..=512 chars".to_string(),
+            "repository location must be 1..=1024 chars".to_string(),
         ));
     }
-    // Direct construction: BackendOptions URL parsing misreads `C:/` drive
-    // prefixes as a backend type. LocalBackend takes the path as-is.
-    let be = LocalBackend::new(raw, Vec::<(String, String)>::new())
-        .map_err(|e| engine_err("backend", e))?;
-    Ok(RepositoryBackends::new(Arc::new(be), None))
+    if t.chars().any(|c| c.is_control()) {
+        return Err(RepoError::HostileInput(
+            "repository location contains control chars".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+fn repository_backends(
+    location: &str,
+    options: &std::collections::BTreeMap<String, String>,
+) -> Result<RepositoryBackends, RepoError> {
+    check_location(location)?;
+    if is_local_location(location) {
+        let raw = location.replace('\\', "/");
+        // Direct construction: BackendOptions URL parsing misreads `C:/` drive
+        // prefixes as a backend type. LocalBackend takes the path as-is.
+        let be = LocalBackend::new(raw, Vec::<(String, String)>::new())
+            .map_err(|e| engine_err("backend", e))?;
+        return Ok(RepositoryBackends::new(Arc::new(be), None));
+    }
+    let mut opts = BackendOptions::default();
+    opts.repository = Some(location.to_string());
+    opts.options = options.clone();
+    opts.to_backends()
+        .map_err(|e| engine_err("backend (check the URL scheme and options)", e))
 }
 
 fn open_indexed(
-    repo_dir: &Path,
+    repo: &str,
     password: &str,
+    options: &std::collections::BTreeMap<String, String>,
 ) -> Result<Repository<IndexedFullStatus>, RepoError> {
     if password.is_empty() || password.len() > 1024 {
         return Err(RepoError::HostileInput(
             "password must be 1..=1024 chars".to_string(),
         ));
     }
-    let be = repository_backends(repo_dir)?;
+    let be = repository_backends(repo, options)?;
     let repo = Repository::new(&RepositoryOptions::default(), &be)
         .map_err(|e| engine_err("open repository", e))?;
     let repo = repo
@@ -97,18 +141,23 @@ fn to_info(
     }
 }
 
-/// Initialize a new encrypted repository at `repo_dir`. Errors if one exists.
-pub fn init_repo(repo_dir: &Path, password: &str) -> Result<(), RepoError> {
+/// Initialize a new encrypted repository at `repo` (local path or backend URL).
+/// Creates the directory for local paths only. Errors if one exists.
+pub fn init_repo(
+    repo: &str,
+    password: &str,
+    options: &std::collections::BTreeMap<String, String>,
+) -> Result<(), RepoError> {
     if password.is_empty() || password.len() > 1024 {
         return Err(RepoError::HostileInput(
             "password must be 1..=1024 chars".to_string(),
         ));
     }
-    if !repo_dir.exists() {
-        std::fs::create_dir_all(repo_dir)
+    if is_local_location(repo) && !std::path::Path::new(repo).exists() {
+        std::fs::create_dir_all(repo)
             .map_err(|e| RepoError::Io(std::format!("cannot create repository dir: {e}")))?;
     }
-    let be = repository_backends(repo_dir)?;
+    let be = repository_backends(repo, options)?;
     let repo = Repository::new(&RepositoryOptions::default(), &be)
         .map_err(|e| engine_err("create repository handle", e))?;
     repo.init(
@@ -122,16 +171,17 @@ pub fn init_repo(repo_dir: &Path, password: &str) -> Result<(), RepoError> {
 
 /// Snapshot `source_dir` (must exist) into the repository. Full snapshot (parents: Tier 2).
 pub fn snapshot(
-    repo_dir: &Path,
+    repo: &str,
     password: &str,
     source_dir: &Path,
+    options: &std::collections::BTreeMap<String, String>,
 ) -> Result<SnapshotInfo, RepoError> {
     if !source_dir.is_dir() {
         return Err(RepoError::HostileInput(
             "source must be an existing directory".to_string(),
         ));
     }
-    let repo = open_indexed(repo_dir, password)?;
+    let repo = open_indexed(repo, password, options)?;
     let snap = SnapshotOptions::default()
         .to_snapshot()
         .map_err(|e| engine_err("snapshot options", e))?;
@@ -148,8 +198,12 @@ pub fn snapshot(
 }
 
 /// List all snapshots, oldest first.
-pub fn list_snapshots(repo_dir: &Path, password: &str) -> Result<Vec<SnapshotInfo>, RepoError> {
-    let repo = open_indexed(repo_dir, password)?;
+pub fn list_snapshots(
+    repo: &str,
+    password: &str,
+    options: &std::collections::BTreeMap<String, String>,
+) -> Result<Vec<SnapshotInfo>, RepoError> {
+    let repo = open_indexed(repo, password, options)?;
     let mut snaps = repo
         .get_all_snapshots()
         .map_err(|e| engine_err("list snapshots", e))?;
@@ -171,10 +225,11 @@ pub fn list_snapshots(repo_dir: &Path, password: &str) -> Result<Vec<SnapshotInf
 /// Restore `snap_id` ("latest" accepted) into `dest_dir`.
 /// Refuses non-empty destinations; never deletes (`delete: false`).
 pub fn restore_snapshot(
-    repo_dir: &Path,
+    repo: &str,
     password: &str,
     snap_id: &str,
     dest_dir: &Path,
+    options: &std::collections::BTreeMap<String, String>,
 ) -> Result<RestoreReport, RepoError> {
     if snap_id.trim().is_empty() || snap_id.len() > 256 {
         return Err(RepoError::HostileInput(
@@ -192,7 +247,7 @@ pub fn restore_snapshot(
             ));
         }
     }
-    let repo = open_indexed(repo_dir, password)?;
+    let repo = open_indexed(repo, password, options)?;
     let node = repo
         .node_from_snapshot_path(snap_id, |_| true)
         .map_err(|e| engine_err("find snapshot", e))?;
@@ -229,8 +284,12 @@ pub fn restore_snapshot(
 }
 
 /// Verify repository integrity (`restic check` equivalent).
-pub fn check_repo(repo_dir: &Path, password: &str) -> Result<CheckSummary, RepoError> {
-    let repo = open_indexed(repo_dir, password)?;
+pub fn check_repo(
+    repo: &str,
+    password: &str,
+    options: &std::collections::BTreeMap<String, String>,
+) -> Result<CheckSummary, RepoError> {
+    let repo = open_indexed(repo, password, options)?;
     let results = repo
         .check(CheckOptions::default())
         .map_err(|e| engine_err("check", e))?;
@@ -240,16 +299,17 @@ pub fn check_repo(repo_dir: &Path, password: &str) -> Result<CheckSummary, RepoE
 
 /// Keep the newest `keep` snapshots, delete the rest. Tier 1: keep-last only.
 pub fn forget_keep_last(
-    repo_dir: &Path,
+    repo: &str,
     password: &str,
     keep: usize,
+    options: &std::collections::BTreeMap<String, String>,
 ) -> Result<ForgetReport, RepoError> {
     if keep == 0 || keep > 10_000 {
         return Err(RepoError::HostileInput(
             "keep must be 1..=10000".to_string(),
         ));
     }
-    let repo = open_indexed(repo_dir, password)?;
+    let repo = open_indexed(repo, password, options)?;
     let mut snaps = repo
         .get_all_snapshots()
         .map_err(|e| engine_err("list snapshots", e))?;
@@ -295,19 +355,29 @@ mod filerepo_tests {
         dir
     }
 
+    fn rloc(p: &std::path::Path) -> String {
+        p.to_string_lossy().into_owned()
+    }
+
+    fn no_opts() -> std::collections::BTreeMap<String, String> {
+        std::collections::BTreeMap::new()
+    }
+
     #[test]
     fn password_is_required() {
         let repo = fresh_repo("pw");
-        assert!(init_repo(&repo, "").is_err());
+        let r = rloc(&repo);
+        assert!(init_repo(&r, "", &no_opts()).is_err());
     }
 
     #[test]
     fn hostile_paths_rejected() {
         assert!(repo_dir_str(Path::new("")).is_err());
         assert!(snapshot(
-            Path::new("D:/nope"),
+            "D:/nope",
             "pw",
-            Path::new("D:/definitely-not-here-lifeboat")
+            Path::new("D:/definitely-not-here-lifeboat"),
+            &no_opts()
         )
         .is_err());
     }
@@ -331,16 +401,17 @@ mod filerepo_tests {
     #[test]
     fn init_snapshot_list_restore_check_round_trip() {
         let repo = fresh_repo("roundtrip");
+        let r = rloc(&repo);
         let src = fixture_source("roundtrip");
         let dest = std::env::temp_dir().join("lifeboat-restore-roundtrip");
         let _ = fs::remove_dir_all(&dest);
-        init_repo(&repo, "test-password-1").unwrap();
-        let snap = snapshot(&repo, "test-password-1", &src).unwrap();
+        init_repo(&r, "test-password-1", &no_opts()).unwrap();
+        let snap = snapshot(&r, "test-password-1", &src, &no_opts()).unwrap();
         assert!(!snap.id.is_empty());
-        let snaps = list_snapshots(&repo, "test-password-1").unwrap();
+        let snaps = list_snapshots(&r, "test-password-1", &no_opts()).unwrap();
         assert_eq!(snaps.len(), 1);
         assert_eq!(snaps[0].id, snap.id);
-        let report = restore_snapshot(&repo, "test-password-1", "latest", &dest).unwrap();
+        let report = restore_snapshot(&r, "test-password-1", "latest", &dest, &no_opts()).unwrap();
         assert!(report.files_to_restore >= 2, "{report:?}");
         // rustic reproduces the source path tail under dest (restic semantics),
         // so locate the file instead of assuming a flat layout.
@@ -348,7 +419,7 @@ mod filerepo_tests {
         assert_eq!(fs::read_to_string(&found).unwrap(), "hello lifeboat");
         let found_b = find_file(&dest, "b.txt").unwrap();
         assert_eq!(fs::read_to_string(&found_b).unwrap(), "second file");
-        let check = check_repo(&repo, "test-password-1").unwrap();
+        let check = check_repo(&r, "test-password-1", &no_opts()).unwrap();
         assert!(check.ok);
         let _ = fs::remove_dir_all(&repo);
         let _ = fs::remove_dir_all(&src);
@@ -356,16 +427,58 @@ mod filerepo_tests {
     }
 
     #[test]
+    fn opendal_fs_url_round_trip() {
+        // The OpenDAL `fs` service needs no network: it proves the URL
+        // dispatch path end to end on a local directory.
+        let dir = std::env::temp_dir().join("lifeboat-repo-opendal");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let mut opts = no_opts();
+        opts.insert("root".to_string(), dir.to_string_lossy().into_owned());
+        init_repo("opendal:fs", "pw-opendal", &opts).unwrap();
+        let src = fixture_source("opendal");
+        let snap = snapshot("opendal:fs", "pw-opendal", &src, &opts).unwrap();
+        assert!(!snap.id.is_empty());
+        let snaps = list_snapshots("opendal:fs", "pw-opendal", &opts).unwrap();
+        assert_eq!(snaps.len(), 1);
+        let dest = std::env::temp_dir().join("lifeboat-restore-opendal");
+        let _ = fs::remove_dir_all(&dest);
+        let report = restore_snapshot("opendal:fs", "pw-opendal", "latest", &dest, &opts).unwrap();
+        assert!(report.files_to_restore >= 2, "{report:?}");
+        assert_eq!(
+            fs::read_to_string(find_file(&dest, "a.txt").unwrap()).unwrap(),
+            "hello lifeboat"
+        );
+        let check = check_repo("opendal:fs", "pw-opendal", &opts).unwrap();
+        assert!(check.ok);
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&src);
+        let _ = fs::remove_dir_all(&dest);
+    }
+
+    #[test]
+    fn unknown_backend_scheme_fails_fast() {
+        let r = rloc(&fresh_repo("noscheme"));
+        let e = init_repo("nosuchbackend:foo", "pw", &no_opts()).unwrap_err();
+        assert!(
+            matches!(e, RepoError::Io(_)),
+            "unknown scheme must be an honest backend error, got {e}"
+        );
+        let _ = fs::remove_dir_all(&r);
+    }
+
+    #[test]
     fn restore_refuses_non_empty_dest() {
         let repo = fresh_repo("nonempty");
+        let r = rloc(&repo);
         let src = fixture_source("nonempty");
-        init_repo(&repo, "pw").unwrap();
-        snapshot(&repo, "pw", &src).unwrap();
+        init_repo(&r, "pw", &no_opts()).unwrap();
+        snapshot(&r, "pw", &src, &no_opts()).unwrap();
         let dest = std::env::temp_dir().join("lifeboat-restore-nonempty");
         let _ = fs::create_dir_all(&dest);
         fs::write(dest.join("existing.txt"), "mine").unwrap();
-        let r = restore_snapshot(&repo, "pw", "latest", &dest);
-        assert!(r.is_err());
+        let res = restore_snapshot(&r, "pw", "latest", &dest, &no_opts());
+        assert!(res.is_err());
         assert!(dest.join("existing.txt").exists());
         let _ = fs::remove_dir_all(&repo);
         let _ = fs::remove_dir_all(&src);
@@ -375,17 +488,18 @@ mod filerepo_tests {
     #[test]
     fn forget_keep_last_deletes_oldest() {
         let repo = fresh_repo("forget");
+        let r = rloc(&repo);
         let src = fixture_source("forget");
-        init_repo(&repo, "pw").unwrap();
-        snapshot(&repo, "pw", &src).unwrap();
+        init_repo(&r, "pw", &no_opts()).unwrap();
+        snapshot(&r, "pw", &src, &no_opts()).unwrap();
         fs::write(src.join("docs").join("c.txt"), "third").unwrap();
-        snapshot(&repo, "pw", &src).unwrap();
-        assert_eq!(list_snapshots(&repo, "pw").unwrap().len(), 2);
-        let rep = forget_keep_last(&repo, "pw", 1).unwrap();
+        snapshot(&r, "pw", &src, &no_opts()).unwrap();
+        assert_eq!(list_snapshots(&r, "pw", &no_opts()).unwrap().len(), 2);
+        let rep = forget_keep_last(&r, "pw", 1, &no_opts()).unwrap();
         assert_eq!(rep.removed, 1);
         assert_eq!(rep.kept, 1);
-        assert_eq!(list_snapshots(&repo, "pw").unwrap().len(), 1);
-        let rep2 = forget_keep_last(&repo, "pw", 5).unwrap();
+        assert_eq!(list_snapshots(&r, "pw", &no_opts()).unwrap().len(), 1);
+        let rep2 = forget_keep_last(&r, "pw", 5, &no_opts()).unwrap();
         assert_eq!(rep2.removed, 0);
         let _ = fs::remove_dir_all(&repo);
         let _ = fs::remove_dir_all(&src);
@@ -394,9 +508,10 @@ mod filerepo_tests {
     #[test]
     fn wrong_password_fails() {
         let repo = fresh_repo("wrongpw");
+        let r = rloc(&repo);
         let src = fixture_source("wrongpw");
-        init_repo(&repo, "right").unwrap();
-        assert!(list_snapshots(&repo, "wrong").is_err());
+        init_repo(&r, "right", &no_opts()).unwrap();
+        assert!(list_snapshots(&r, "wrong", &no_opts()).is_err());
         let _ = fs::remove_dir_all(&repo);
         let _ = fs::remove_dir_all(&src);
     }

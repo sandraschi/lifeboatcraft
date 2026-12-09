@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-09 - Tier 5 chunk 20: repo URL backends (164 tests)
+- `repo` accepts local paths/UNC (fast path, unchanged) or backend URLs
+  (`opendal:`, `rclone:`, `rest:`) with repeatable `--opt key=value` / MCP
+  `opts` object. Live: `opendal:fs` full round-trip; unknown schemes and
+  unreachable REST fail honestly and fast. No new dependencies were needed.
+
 ## 2026-12-05 - v0.1.0-alpha released (pre-release)
 - First push to origin (main in sync), tag `v0.1.0-alpha`, GitHub pre-release
   with release-built `lifeboat-mcp.exe` (31 MB) + `lifeboat-app.exe` (33 MB).
