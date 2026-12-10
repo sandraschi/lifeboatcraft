@@ -1,5 +1,16 @@
 # Changelog
 
+## 2026-12-10 - Tier 5 chunk 22: MCP contract + Magpie planner client (174 + 4 magpie tests)
+- New `docs/MCP_CONTRACT.md` v1: the stable integration surface (plan-only
+  semantics, backend URL scheme, 3-2-1 worked example, additive-only promise).
+- New `magpiecraft::lifeboat::plan_321` + `Command::Lifeboat321`: builds the
+  ordered LifeboatCraft MCP calls for local/NAS/cloud copies. Plan data only,
+  never executes. CLI `backup-lifeboat321`, MCP `media_health` op
+  `backup_lifeboat321`; 4 unit tests; full magpie suite green (315).
+- `multi-backup-mcp` retirement deliberately NOT done here: active repo with
+  uncommitted changes and no handover from its owner. Needs Sandra's go-ahead.
+- Scheduled remote backups work end-to-end (opts stored on the schedule).
+
 ## 2026-12-09 - Tier 5 chunk 21: OpenDAL remote chunk stores (174 tests)
 - `ChunkStore` trait; `FileStore` refactored onto shared `Sealer` (unchanged
   behavior); `AnyStore` routes local paths vs `opendal:` URLs; `--opt`

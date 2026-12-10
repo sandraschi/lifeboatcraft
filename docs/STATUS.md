@@ -33,7 +33,7 @@ live proof incomplete. **Planned** = not built.
 | 20 | GUI: skins / help / chat / LLM / settings | **Partial** | egui workstation with Tier-1 slice per PRD §14 | Rescue-environment GUI is the gap; desktop app is ahead of rescue |
 | 21 | Cushion treemap selective backup | **Live** | Vendored `egui_treemap`, zero lifeboat deps | — |
 | 22 | Rule bundles + dev-repo-farm | **Live** | Tier 1; backs up what GitHub cannot restore per repo | — |
-| 23 | NAS / cloud targets + MagpieCraft link | **Partial** | Repo URLs (chunk 20) + remote chunk stores via opendal:fs proven live (chunk 21); S3/WebDAV untested, Magpie contract still ahead |
+| 23 | NAS / cloud targets + MagpieCraft link | **Nearly done** | Repo URLs (20) + remote chunk stores via opendal:fs (21) + scheduled remote backups live; `docs/MCP_CONTRACT.md` v1 published; Magpie `backup.lifeboat321` planner client live (22); S3/WebDAV untested, `multi-backup-mcp` retirement pending owner go-ahead |
 | 24 | Safety model (plan-first, confirm gates, MCP never executes restores) | **Live** | Enforced in engine + CLI + MCP surface, tested | Slows down agent-driven restores by design |
 
 ## Net assessment (2026-11-30)
