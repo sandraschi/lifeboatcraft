@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased → v0.2.0-alpha
+- CLI `--file` for `partition convert|resize` is now truly optional
+  (`Option<PathBuf>`; was wrongly still required despite the default).
+  Device-only calls reach the typed-id guard instead of a usage error.
+- Tier 4 close-out proofs: DISM driver injection verified (driver added to a
+  mounted WinRE image, 29→30); NTFS filesystem grow verified (418→837 MB
+  volume, chkdsk clean, content intact, cleanup verified).
+- Still open: table resize on a live attached disk (engine needs raw-disk
+  length via ioctl, not `metadata()`); then a single elevated re-run.
+
 ## 2026-12-10 - Tier 5 chunk 22: MCP contract + Magpie planner client (174 + 4 magpie tests)
 - New `docs/MCP_CONTRACT.md` v1: the stable integration surface (plan-only
   semantics, backend URL scheme, 3-2-1 worked example, additive-only promise).
