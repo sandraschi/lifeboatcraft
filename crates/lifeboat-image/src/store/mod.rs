@@ -1,7 +1,11 @@
 #![forbid(unsafe_code)]
 //! Content-addressed chunk store: zstd compression, BLAKE3 identity.
-//! Chunk files are `<store>/<64-hex>.zst` written via temp + atomic rename,
-//! so an interrupted backup never corrupts the store.
+//! Local files live in [`FileStore`] (`<store>/<64-hex>.zst`, written via temp +
+//! atomic rename, so an interrupted backup never corrupts the store).
+//! Remote backends (S3, WebDAV, SFTP-via-rclone, NAS paths) live in
+//! [`remote::RemoteStore`] behind the same [`ChunkStore`] trait.
+
+pub mod remote;
 
 use aes_gcm::{aead::Aead as _, Aes256Gcm, KeyInit as _};
 use argon2::{Algorithm, Argon2, Params, Version};
@@ -9,7 +13,7 @@ use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
 /// Argon2id salt length (bytes) stored in `<store>/salt`.
-const SALT_LEN: usize = 32;
+pub(crate) const SALT_LEN: usize = 32;
 /// AES-GCM nonce length (bytes), prepended to every encrypted chunk.
 const NONCE_LEN: usize = 12;
 
@@ -69,18 +73,120 @@ fn valid_hash(hex: &str) -> bool {
     hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+pub(crate) fn object_name(hex: &str, encrypted: bool) -> Result<String, StoreError> {
+    if !valid_hash(hex) {
+        return Err(StoreError::HostileInput(
+            "chunk hash must be 64 hex chars".to_string(),
+        ));
+    }
+    let ext = if encrypted { "enc" } else { "zst" };
+    Ok(std::format!("{hex}.{ext}"))
+}
+
+/// The chunk-store contract: content-addressed put/get plus an encryption flag.
+/// Implemented by [`FileStore`] (local disk) and [`remote::RemoteStore`]
+/// (OpenDAL backends). Same bytes, same hashes, either transport.
+pub trait ChunkStore {
+    /// Store bytes, return their BLAKE3 hex. Idempotent: existing chunks are kept.
+    fn put(&self, data: &[u8]) -> Result<String, StoreError>;
+    /// Load, decrypt and verify a chunk by hash. Any mismatch is an error, never data.
+    fn get(&self, hex: &str) -> Result<Vec<u8>, StoreError>;
+    /// True when chunk payloads are AES-256-GCM sealed.
+    fn is_encrypted(&self) -> bool;
+    /// Delete every chunk object not named in `keep` (lowercase hex without
+    /// extension). Returns (removed count, freed bytes).
+    fn gc(&self, keep: &std::collections::HashSet<String>) -> Result<(usize, u64), StoreError>;
+}
+
+/// Compression + optional AES-256-GCM. Shared by every store backend so a
+/// chunk sealed locally verifies identically after a remote round-trip.
+#[derive(Debug, Clone)]
+pub struct Sealer {
+    key: Option<[u8; 32]>,
+}
+
+impl Sealer {
+    pub fn plain() -> Sealer {
+        Sealer { key: None }
+    }
+
+    pub fn encrypted(password: &str, salt: &[u8]) -> Result<Sealer, StoreError> {
+        Ok(Sealer {
+            key: Some(derive_key(password, salt)?),
+        })
+    }
+
+    pub fn is_encrypted(&self) -> bool {
+        self.key.is_some()
+    }
+
+    pub fn seal(&self, data: &[u8]) -> Result<Vec<u8>, StoreError> {
+        if data.len() as u64 > MAX_CHUNK_BYTES {
+            return Err(StoreError::HostileInput(
+                "chunk exceeds size bound".to_string(),
+            ));
+        }
+        let compressed = compress(data)?;
+        let Some(key) = &self.key else {
+            return Ok(compressed);
+        };
+        let cipher = Aes256Gcm::new_from_slice(key)
+            .map_err(|e| StoreError::Io(std::format!("aes key: {e}")))?;
+        let nonce_bytes: [u8; NONCE_LEN] = rand::random();
+        let nonce = aes_gcm::Nonce::from(nonce_bytes);
+        let mut out = nonce.to_vec();
+        out.extend(
+            cipher
+                .encrypt(&nonce, compressed.as_ref())
+                .map_err(|e| StoreError::Io(std::format!("encrypt: {e}")))?,
+        );
+        Ok(out)
+    }
+
+    pub fn unseal(&self, raw: &[u8]) -> Result<Vec<u8>, StoreError> {
+        let compressed = match &self.key {
+            None => raw.to_vec(),
+            Some(key) => {
+                if raw.len() < NONCE_LEN {
+                    return Err(StoreError::Corrupt("truncated encrypted chunk".to_string()));
+                }
+                let cipher = Aes256Gcm::new_from_slice(key)
+                    .map_err(|e| StoreError::Io(std::format!("aes key: {e}")))?;
+                let nonce = aes_gcm::Nonce::try_from(&raw[..NONCE_LEN])
+                    .map_err(|_| StoreError::Corrupt("bad nonce length".to_string()))?;
+                cipher.decrypt(&nonce, &raw[NONCE_LEN..]).map_err(|_| {
+                    StoreError::Corrupt(
+                        "decrypt failed: wrong password or tampered chunk".to_string(),
+                    )
+                })?
+            }
+        };
+        decompress(&compressed)
+    }
+
+    /// Verify bytes just read for `hex`: unseal, then BLAKE3 must match.
+    /// A mismatch is corruption, never data.
+    pub fn verify(&self, hex: &str, raw: &[u8]) -> Result<Vec<u8>, StoreError> {
+        let data = self.unseal(raw)?;
+        if data.len() as u64 > MAX_CHUNK_BYTES {
+            return Err(StoreError::Corrupt("chunk exceeds size bound".to_string()));
+        }
+        let check = blake3_hex(&data);
+        if check != hex.to_lowercase() {
+            return Err(StoreError::Corrupt(std::format!("hash mismatch for {hex}")));
+        }
+        Ok(data)
+    }
+}
+
 pub struct FileStore {
     dir: PathBuf,
-    key: Option<[u8; 32]>,
+    sealer: Sealer,
 }
 
 impl FileStore {
     fn salt_path(dir: &Path) -> PathBuf {
         dir.join("salt")
-    }
-
-    pub fn is_encrypted(&self) -> bool {
-        self.key.is_some()
     }
 
     pub fn dir(&self) -> &Path {
@@ -102,7 +208,7 @@ impl FileStore {
         }
         Ok(FileStore {
             dir: dir.to_path_buf(),
-            key: None,
+            sealer: Sealer::plain(),
         })
     }
 
@@ -133,94 +239,14 @@ impl FileStore {
                 .map_err(|e| StoreError::Io(std::format!("commit salt: {e}")))?;
             salt
         };
-        let key = derive_key(password, &salt)?;
         Ok(FileStore {
             dir: dir.to_path_buf(),
-            key: Some(key),
+            sealer: Sealer::encrypted(password, &salt)?,
         })
     }
 
     fn chunk_path(&self, hex: &str) -> Result<PathBuf, StoreError> {
-        if !valid_hash(hex) {
-            return Err(StoreError::HostileInput(
-                "chunk hash must be 64 hex chars".to_string(),
-            ));
-        }
-        let ext = if self.key.is_some() { "enc" } else { "zst" };
-        Ok(self.dir.join(std::format!("{hex}.{ext}")))
-    }
-
-    fn seal(&self, data: &[u8]) -> Result<Vec<u8>, StoreError> {
-        let compressed = compress(data)?;
-        let Some(key) = &self.key else {
-            return Ok(compressed);
-        };
-        let cipher = Aes256Gcm::new_from_slice(key)
-            .map_err(|e| StoreError::Io(std::format!("aes key: {e}")))?;
-        let nonce_bytes: [u8; NONCE_LEN] = rand::random();
-        let nonce = aes_gcm::Nonce::from(nonce_bytes);
-        let mut out = nonce.to_vec();
-        out.extend(
-            cipher
-                .encrypt(&nonce, compressed.as_ref())
-                .map_err(|e| StoreError::Io(std::format!("encrypt: {e}")))?,
-        );
-        Ok(out)
-    }
-
-    fn open_chunk(&self, raw: &[u8]) -> Result<Vec<u8>, StoreError> {
-        let compressed = match &self.key {
-            None => raw.to_vec(),
-            Some(key) => {
-                if raw.len() < NONCE_LEN {
-                    return Err(StoreError::Corrupt("truncated encrypted chunk".to_string()));
-                }
-                let cipher = Aes256Gcm::new_from_slice(key)
-                    .map_err(|e| StoreError::Io(std::format!("aes key: {e}")))?;
-                let nonce = aes_gcm::Nonce::try_from(&raw[..NONCE_LEN])
-                    .map_err(|_| StoreError::Corrupt("bad nonce length".to_string()))?;
-                cipher.decrypt(&nonce, &raw[NONCE_LEN..]).map_err(|_| {
-                    StoreError::Corrupt(
-                        "decrypt failed: wrong password or tampered chunk".to_string(),
-                    )
-                })?
-            }
-        };
-        decompress(&compressed)
-    }
-
-    /// Store bytes, return their BLAKE3 hex. Idempotent: existing chunks are kept.
-    pub fn put(&self, data: &[u8]) -> Result<String, StoreError> {
-        if data.len() as u64 > MAX_CHUNK_BYTES {
-            return Err(StoreError::HostileInput(
-                "chunk exceeds size bound".to_string(),
-            ));
-        }
-        let hex = blake3_hex(data);
-        let path = self.chunk_path(&hex)?;
-        if path.exists() {
-            return Ok(hex);
-        }
-        let sealed = self.seal(data)?;
-        let tmp = self.dir.join(std::format!("{hex}.tmp"));
-        std::fs::write(&tmp, &sealed)
-            .map_err(|e| StoreError::Io(std::format!("write chunk: {e}")))?;
-        std::fs::rename(&tmp, &path)
-            .map_err(|e| StoreError::Io(std::format!("commit chunk: {e}")))?;
-        Ok(hex)
-    }
-
-    /// Load, decrypt and verify a chunk by hash. Any mismatch is an error, never data.
-    pub fn get(&self, hex: &str) -> Result<Vec<u8>, StoreError> {
-        let path = self.chunk_path(hex)?;
-        let raw =
-            std::fs::read(&path).map_err(|e| StoreError::Io(std::format!("read chunk: {e}")))?;
-        let data = self.open_chunk(&raw)?;
-        let check = blake3_hex(&data);
-        if check != hex.to_lowercase() {
-            return Err(StoreError::Corrupt(std::format!("hash mismatch for {hex}")));
-        }
-        Ok(data)
+        Ok(self.dir.join(object_name(hex, self.is_encrypted())?))
     }
 
     pub fn chunk_count(&self) -> Result<usize, StoreError> {
@@ -239,6 +265,143 @@ impl FileStore {
     }
 }
 
+impl ChunkStore for FileStore {
+    fn put(&self, data: &[u8]) -> Result<String, StoreError> {
+        let hex = blake3_hex(data);
+        let path = self.chunk_path(&hex)?;
+        if path.exists() {
+            return Ok(hex);
+        }
+        let sealed = self.sealer.seal(data)?;
+        let tmp = self.dir.join(std::format!("{hex}.tmp"));
+        std::fs::write(&tmp, &sealed)
+            .map_err(|e| StoreError::Io(std::format!("write chunk: {e}")))?;
+        std::fs::rename(&tmp, &path)
+            .map_err(|e| StoreError::Io(std::format!("commit chunk: {e}")))?;
+        Ok(hex)
+    }
+
+    fn get(&self, hex: &str) -> Result<Vec<u8>, StoreError> {
+        let path = self.chunk_path(hex)?;
+        let raw =
+            std::fs::read(&path).map_err(|e| StoreError::Io(std::format!("read chunk: {e}")))?;
+        self.sealer.verify(hex, &raw)
+    }
+
+    fn is_encrypted(&self) -> bool {
+        self.sealer.is_encrypted()
+    }
+
+    fn gc(&self, keep: &std::collections::HashSet<String>) -> Result<(usize, u64), StoreError> {
+        let mut removed = 0usize;
+        let mut freed = 0u64;
+        let entries = std::fs::read_dir(&self.dir)
+            .map_err(|e| StoreError::Io(std::format!("list store: {e}")))?;
+        for e in entries {
+            let e = match e {
+                Ok(e) => e,
+                Err(_) => continue,
+            };
+            let name = e.file_name().to_string_lossy().to_ascii_lowercase();
+            if !is_chunk_name(&name) || keep.contains(&name[..64]) {
+                continue;
+            }
+            // Never delete the salt or temp files (no extension match anyway).
+            if let Ok(meta) = e.metadata() {
+                freed += meta.len();
+            }
+            if std::fs::remove_file(e.path()).is_ok() {
+                removed += 1;
+            }
+        }
+        Ok((removed, freed))
+    }
+}
+
+/// `<64-hex>.<zst|enc>` and nothing else. Salt, temp and manifest-adjacent
+/// files never match.
+fn is_chunk_name(name: &str) -> bool {
+    name.len() == 68
+        && (name.ends_with(".zst") || name.ends_with(".enc"))
+        && name[..64].bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Either store backend behind one handle. The CLI/MCP open functions return
+/// this; every engine function takes `&dyn ChunkStore`, so call sites never
+/// branch on the variant.
+pub enum AnyStore {
+    Local(FileStore),
+    Remote(remote::RemoteStore),
+}
+
+impl ChunkStore for AnyStore {
+    fn put(&self, data: &[u8]) -> Result<String, StoreError> {
+        match self {
+            AnyStore::Local(s) => s.put(data),
+            AnyStore::Remote(s) => s.put(data),
+        }
+    }
+
+    fn get(&self, hex: &str) -> Result<Vec<u8>, StoreError> {
+        match self {
+            AnyStore::Local(s) => s.get(hex),
+            AnyStore::Remote(s) => s.get(hex),
+        }
+    }
+
+    fn is_encrypted(&self) -> bool {
+        match self {
+            AnyStore::Local(s) => s.is_encrypted(),
+            AnyStore::Remote(s) => s.is_encrypted(),
+        }
+    }
+
+    fn gc(&self, keep: &std::collections::HashSet<String>) -> Result<(usize, u64), StoreError> {
+        match self {
+            AnyStore::Local(s) => s.gc(keep),
+            AnyStore::Remote(s) => s.gc(keep),
+        }
+    }
+}
+
+/// Windows drive path or UNC share: a local store, no URL parsing.
+fn is_local_store(location: &str) -> bool {
+    let b = location.as_bytes();
+    if location.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' {
+        return true;
+    }
+    if location.starts_with(r"\\") {
+        return true;
+    }
+    std::path::Path::new(location).is_dir()
+}
+
+/// Open a chunk store by path (local dir, created) or `opendal:` URL.
+/// `password`: None or Some("") means plaintext; anything else enables
+/// AES-256-GCM. `options` carries backend settings (`root`, `bucket`,
+/// `endpoint`, ...).
+pub fn open_any(
+    location: &str,
+    password: Option<&str>,
+    options: &std::collections::BTreeMap<String, String>,
+) -> Result<AnyStore, StoreError> {
+    if location.trim().is_empty() || location.len() > 1024 {
+        return Err(StoreError::HostileInput(
+            "store location must be 1..=1024 chars".to_string(),
+        ));
+    }
+    if is_local_store(location) {
+        let dir = std::path::Path::new(location);
+        return Ok(match password {
+            Some(pw) if !pw.is_empty() => AnyStore::Local(FileStore::open_encrypted(dir, pw)?),
+            _ => AnyStore::Local(FileStore::open(dir)?),
+        });
+    }
+    Ok(AnyStore::Remote(remote::RemoteStore::open(
+        location, options, password,
+    )?))
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
@@ -249,6 +412,15 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let store = FileStore::open(&dir).unwrap();
         (dir, store)
+    }
+
+    #[test]
+    fn sealer_round_trips() {
+        let s = Sealer::plain();
+        let data = vec![9u8; 10_000];
+        assert_eq!(s.unseal(&s.seal(&data).unwrap()).unwrap(), data);
+        let enc = Sealer::encrypted("pw", &[3u8; 32]).unwrap();
+        assert_eq!(enc.unseal(&enc.seal(&data).unwrap()).unwrap(), data);
     }
 
     #[test]

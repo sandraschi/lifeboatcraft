@@ -9,7 +9,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::{store::FileStore, ImageFile};
+use crate::{store::ChunkStore, ImageFile};
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ForgetReport {
@@ -31,7 +31,7 @@ fn read_descriptor(path: &Path) -> Option<ImageFile> {
 /// Keep the newest `keep` descriptors in `dir`, GC the rest out of `store`.
 pub fn forget_keep_last(
     dir: &Path,
-    store: &FileStore,
+    store: &dyn ChunkStore,
     keep: usize,
 ) -> Result<ForgetReport, String> {
     if keep == 0 || keep > 10_000 {
@@ -71,37 +71,10 @@ pub fn forget_keep_last(
             }
         }
     }
-    // GC: delete chunk files no kept descriptor references.
-    let store_dir = store.dir();
-    let mut removed_chunks = 0usize;
-    let mut freed_bytes = 0u64;
-    let read = std::fs::read_dir(store_dir).map_err(|e| std::format!("list store: {e}"))?;
-    for e in read {
-        let e = e.map_err(|e| std::format!("list store: {e}"))?;
-        let p = e.path();
-        let is_chunk = matches!(
-            p.extension().and_then(|x| x.to_str()),
-            Some("zst") | Some("enc")
-        );
-        if !is_chunk {
-            continue;
-        }
-        let stem = p
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or_default()
-            .to_lowercase();
-        if kept_hashes.contains(&stem) {
-            continue;
-        }
-        // Never delete the salt or temp files (salt has no extension match anyway).
-        if let Ok(meta) = e.metadata() {
-            freed_bytes += meta.len();
-        }
-        if std::fs::remove_file(&p).is_ok() {
-            removed_chunks += 1;
-        }
-    }
+    // GC: delete chunk objects no kept descriptor references.
+    let (removed_chunks, freed_bytes) = store
+        .gc(&kept_hashes)
+        .map_err(|e| std::format!("gc store: {e}"))?;
     Ok(ForgetReport {
         kept: entries.len().min(keep),
         removed_descriptors,
@@ -123,7 +96,7 @@ mod tests {
         d
     }
 
-    fn image_of(dir: &Path, store: &FileStore, files: &[(&str, &str)]) -> ImageFile {
+    fn image_of(dir: &Path, store: &crate::store::FileStore, files: &[(&str, &str)]) -> ImageFile {
         let src = dir.join("src");
         let _ = std::fs::remove_dir_all(&src);
         std::fs::create_dir_all(&src).unwrap();
@@ -144,7 +117,7 @@ mod tests {
     #[test]
     fn forget_keeps_newest_and_gc_unreferenced() {
         let base = tmp_dir("forget");
-        let store = FileStore::open(&base.join("store")).unwrap();
+        let store = crate::store::FileStore::open(&base.join("store")).unwrap();
         let a = image_of(&base, &store, &[("a.txt", "aaa"), ("b.txt", "bbb")]);
         let pa = write_desc(&base, "a.image.json", &a);
         let _ = std::fs::remove_dir_all(base.join("src"));
@@ -170,7 +143,7 @@ mod tests {
     #[test]
     fn forget_never_deletes_the_last_descriptor() {
         let base = tmp_dir("last");
-        let store = FileStore::open(&base.join("store")).unwrap();
+        let store = crate::store::FileStore::open(&base.join("store")).unwrap();
         let a = image_of(&base, &store, &[("a.txt", "aaa")]);
         write_desc(&base, "only.image.json", &a);
         assert!(forget_keep_last(&base, &store, 0).is_err());
@@ -184,7 +157,7 @@ mod tests {
     #[test]
     fn forget_rejects_garbage() {
         let base = tmp_dir("garbage");
-        let store = FileStore::open(&base.join("store")).unwrap();
+        let store = crate::store::FileStore::open(&base.join("store")).unwrap();
         assert!(forget_keep_last(&base.join("nope"), &store, 3).is_err());
         assert!(forget_keep_last(&base, &store, 0).is_err());
         assert!(forget_keep_last(&base, &store, 10_001).is_err());

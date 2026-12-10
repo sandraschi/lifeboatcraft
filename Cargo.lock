@@ -2819,9 +2819,11 @@ dependencies = [
  "argon2",
  "blake3",
  "lifeboat-core",
+ "opendal",
  "rand 0.10.4",
  "serde",
  "serde_json",
+ "tokio",
  "zstd 0.13.6",
 ]
 

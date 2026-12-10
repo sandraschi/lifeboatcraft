@@ -141,7 +141,7 @@ pub struct ExportStats {
 /// Export an image as a mountable dynamic VHDX.
 pub fn export_image(
     image: &lifeboat_image::ImageFile,
-    store: &lifeboat_image::store::FileStore,
+    store: &dyn lifeboat_image::store::ChunkStore,
     vhdx_path: &Path,
     max_bytes: u64,
 ) -> Result<ExportStats, VhdxError> {
@@ -466,6 +466,7 @@ pub fn export_image(
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+    use lifeboat_image::store::ChunkStore;
 
     fn fixture_image(
         tag: &str,
