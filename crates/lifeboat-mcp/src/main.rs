@@ -376,9 +376,9 @@ enum PartitionCmd {
     },
     /// Convert MBR<->GPT in place (Tier 4 chunk 17; files, or guarded devices)
     Convert {
-        /// File holding the disk image
-        #[arg(long, default_value = "")]
-        file: PathBuf,
+        /// File holding the disk image (omit when using --device)
+        #[arg(long)]
+        file: Option<PathBuf>,
         /// Raw device path (destructive; needs --disk-id + --type-disk-id)
         #[arg(long, default_value_t = String::new())]
         device: String,
@@ -403,9 +403,9 @@ enum PartitionCmd {
     },
     /// Grow a partition entry to the end of usable space (Tier 4, files or guarded devices)
     Resize {
-        /// File holding the disk image
-        #[arg(long, default_value = "")]
-        file: PathBuf,
+        /// File holding the disk image (omit when using --device)
+        #[arg(long)]
+        file: Option<PathBuf>,
         /// 0-based partition index among non-empty entries
         #[arg(long, default_value_t = 0)]
         index: usize,
@@ -1585,7 +1585,7 @@ fn check_device_target(device: &str, disk_id: &str, type_disk_id: &str) -> Resul
 
 /// Convert on a file or, with a typed disk id, on a raw device.
 pub fn partition_convert_target(
-    file: &Path,
+    file: Option<&Path>,
     device: &str,
     to: &str,
     disk_id: &str,
@@ -1608,15 +1608,15 @@ pub fn partition_convert_target(
             Err(e) => json!({"error": e.to_string()}),
         };
     }
-    if file.as_os_str().is_empty() {
-        return json!({"error": "pass --file <path> or --device <path>"});
+    match file {
+        Some(f) => partition_convert(f, to),
+        None => json!({"error": "pass --file <path> or --device <path>"}),
     }
-    partition_convert(file, to)
 }
 
 /// Resize on a file or, with a typed disk id, on a raw device.
 pub fn partition_resize_target(
-    file: &Path,
+    file: Option<&Path>,
     index: usize,
     device: &str,
     disk_id: &str,
@@ -1632,10 +1632,10 @@ pub fn partition_resize_target(
             Err(e) => json!({"error": e.to_string()}),
         };
     }
-    if file.as_os_str().is_empty() {
-        return json!({"error": "pass --file <path> or --device <path>"});
+    match file {
+        Some(f) => partition_resize(f, index),
+        None => json!({"error": "pass --file <path> or --device <path>"}),
     }
-    partition_resize(file, index)
 }
 
 /// List driver packages under a directory. Read-only.
@@ -2519,7 +2519,7 @@ fn main() {
                 disk_id,
                 type_disk_id,
             } => print_json(&partition_convert_target(
-                &file,
+                file.as_deref(),
                 &device,
                 &to,
                 &disk_id,
@@ -2535,7 +2535,7 @@ fn main() {
                 disk_id,
                 type_disk_id,
             } => print_json(&partition_resize_target(
-                &file,
+                file.as_deref(),
                 index,
                 &device,
                 &disk_id,
@@ -3098,6 +3098,26 @@ mod tests {
                 .is_some_and(|e| e.to_string().contains("device")),
             "{r3}"
         );
+    }
+
+    #[test]
+    fn device_resize_gates_before_touching_any_disk() {
+        // Regression: clap once demanded --file even with --device, so a
+        // device-only call never reached the typed-id gate. Direct calls:
+        // mismatched ids refuse without opening anything.
+        let r = partition_resize_target(None, 0, "\\\\.\\PhysicalDrive9", "WRONG", "RIGHT");
+        assert!(
+            r.get("error")
+                .is_some_and(|e| e.to_string().contains("match")),
+            "{r}"
+        );
+        // No file and no device is a usage error, not a silent no-op.
+        let r2 = partition_resize_target(None, 0, "", "", "");
+        assert!(r2.get("error").is_some(), "{r2}");
+        // The running disk is refused even with matching ids.
+        let running = lifeboat_win::running_disk_id().id;
+        let r3 = partition_resize_target(None, 0, "\\\\.\\PhysicalDrive0", &running, &running);
+        assert!(r3.get("error").is_some(), "{r3}");
     }
 
     #[test]
