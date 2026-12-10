@@ -53,6 +53,6 @@ Chunk 22 is documentation + a Magpie-side client of that surface, then
 - Chunk 20: repo URL backends (**done** 2026-12-09, live `opendal:fs` proof).
 - Chunk 21: FileStore OpenDAL remote (**done** 2026-12-09, `ChunkStore`
   trait + `RemoteStore`, live fs proof; S3/WebDAV explicitly untested).
-- Chunk 22: MCP contract doc + MagpieCraft client + multi-backup-mcp retirement (next).
+- Chunk 22: MCP contract doc + MagpieCraft client (`backup.lifeboat321`, plan-only) done 2026-12-10; `multi-backup-mcp` retirement needs owner go-ahead (active repo, left untouched).
 - Out of scope for Tier 5: BitLocker (Tier 6), Server targets (Tier 6),
   rescue-env GUI (Tier 3 remainder).
