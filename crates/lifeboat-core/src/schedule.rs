@@ -6,6 +6,7 @@
 
 use chrono::{DateTime, Datelike, Local, NaiveTime, TimeZone, Weekday};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -33,6 +34,9 @@ pub struct Schedule {
     pub target: String,
     /// Name of the env var holding the store/repo password (never the secret itself).
     pub password_env: String,
+    /// Backend options for remote stores (`--opt key=value`); empty = local defaults.
+    #[serde(default)]
+    pub opts: BTreeMap<String, String>,
     pub recurrence: Recurrence,
     pub enabled: bool,
     pub last_run: Option<String>,
@@ -139,6 +143,9 @@ fn validate_new(
     Ok(())
 }
 
+// 8 params (path/name/kind/source/target/password/recurrence/opts); a struct
+// would just move the arity into parsing, same as mcp's schedule_add.
+#[allow(clippy::too_many_arguments)]
 pub fn add(
     path: &Path,
     name: &str,
@@ -147,6 +154,7 @@ pub fn add(
     target: &str,
     password_env: &str,
     recurrence: Recurrence,
+    opts: BTreeMap<String, String>,
 ) -> Result<Schedule, ScheduleError> {
     if name.trim().is_empty() || name.len() > 128 {
         return Err(ScheduleError::HostileInput(
@@ -157,6 +165,18 @@ pub fn add(
         return Err(ScheduleError::HostileInput(
             "password_env must be 0..=128 chars".to_string(),
         ));
+    }
+    if opts.len() > 32 {
+        return Err(ScheduleError::HostileInput(
+            "at most 32 backend options".to_string(),
+        ));
+    }
+    for (k, v) in &opts {
+        if k.trim().is_empty() || k.len() > 128 || v.len() > 1024 {
+            return Err(ScheduleError::HostileInput(
+                "backend opt key/value out of range".to_string(),
+            ));
+        }
     }
     validate_new(kind, source, target, &recurrence)?;
     let mut all = load(path)?;
@@ -169,6 +189,7 @@ pub fn add(
         source: source.trim().to_string(),
         target: target.trim().to_string(),
         password_env: password_env.trim().to_string(),
+        opts,
         recurrence,
         enabled: true,
         last_run: None,
@@ -332,6 +353,7 @@ mod tests {
             Recurrence::Daily {
                 at: "02:00".to_string(),
             },
+            BTreeMap::new(),
         )
         .unwrap();
         assert!(s.id.starts_with("sch-"));
@@ -354,7 +376,8 @@ mod tests {
             "",
             Recurrence::Daily {
                 at: "02:00".to_string()
-            }
+            },
+            BTreeMap::new(),
         )
         .is_err());
         assert!(add(
@@ -366,7 +389,8 @@ mod tests {
             "",
             Recurrence::Daily {
                 at: "02:00".to_string()
-            }
+            },
+            BTreeMap::new(),
         )
         .is_err());
         assert!(add(
@@ -378,7 +402,8 @@ mod tests {
             "",
             Recurrence::Daily {
                 at: "25:00".to_string()
-            }
+            },
+            BTreeMap::new(),
         )
         .is_err());
         assert!(add(
@@ -391,7 +416,8 @@ mod tests {
             Recurrence::Weekly {
                 day: "Funday".to_string(),
                 at: "02:00".to_string()
-            }
+            },
+            BTreeMap::new(),
         )
         .is_err());
         assert!(!remove(&p, "sch-00000000").unwrap());
@@ -412,6 +438,7 @@ mod tests {
             Recurrence::Daily {
                 at: "00:00".to_string(),
             },
+            BTreeMap::new(),
         )
         .unwrap();
         assert_eq!(due(&p, &now).unwrap().len(), 1);
@@ -432,6 +459,7 @@ mod tests {
             source: "a".to_string(),
             target: "b".to_string(),
             password_env: String::new(),
+            opts: BTreeMap::new(),
             recurrence: Recurrence::Daily {
                 at: "00:00".to_string(),
             },
@@ -452,5 +480,34 @@ mod tests {
         let line = schtasks_line("C:\\x\\lifeboat-mcp.exe", "sch-1");
         assert!(line.contains("sch-1"));
         assert!(line.contains("run-due"));
+    }
+
+    #[test]
+    fn opts_round_trip_and_old_files_still_load() {
+        let p = tmp("opts");
+        let mut opts = BTreeMap::new();
+        opts.insert("root".to_string(), "C:\\r".to_string());
+        let s = add(
+            &p,
+            "remote nightly",
+            "backup-files",
+            "D:/docs",
+            "opendal:fs",
+            "",
+            Recurrence::Daily {
+                at: "02:00".to_string(),
+            },
+            opts,
+        )
+        .unwrap();
+        assert_eq!(s.opts.get("root").map(String::as_str), Some("C:\\r"));
+        // Reloaded identically (opts survive the JSON round trip).
+        let all = load(&p).unwrap();
+        assert_eq!(all[0].opts.get("root").map(String::as_str), Some("C:\\r"));
+        // Old files without opts still load (serde default).
+        let legacy = r#"[{"id":"sch-1","name":"n","kind":"image","bundle":"dev-repo-farm","source":"a","target":"b","password_env":"","recurrence":{"daily":{"at":"00:00"}},"enabled":true,"last_run":null}]"#;
+        let old: Vec<Schedule> = serde_json::from_str(legacy).unwrap();
+        assert!(old[0].opts.is_empty());
+        let _ = std::fs::remove_file(&p);
     }
 }
