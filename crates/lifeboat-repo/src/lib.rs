@@ -223,7 +223,7 @@ pub fn bundle_user_profile() -> RuleBundle {
     }
 }
 
-/// Shipped bundle: dev repo farm (D:\\Dev\\repos behaviour, not code).
+/// Shipped bundle: dev repo farm (a folder of git checkouts; behaviour, not code).
 /// Backs up what GitHub cannot restore; never backs up ignored build output.
 pub fn bundle_dev_repo_farm() -> RuleBundle {
     RuleBundle {
@@ -289,7 +289,7 @@ mod tests {
 
     #[test]
     fn decision_round_trip() {
-        let d = decide_stub("D:/Dev/repos/lifeboatcraft/README.md");
+        let d = decide_stub("C:/work/lifeboatcraft/README.md");
         let s = serde_json::to_string(&d).unwrap();
         let back: RuleDecision = serde_json::from_str(&s).unwrap();
         assert_eq!(d, back);

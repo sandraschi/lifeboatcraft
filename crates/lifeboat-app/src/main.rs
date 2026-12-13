@@ -76,7 +76,9 @@ impl LifeboatApp {
             prefs.bundle = "dev-repo-farm".to_string();
         }
         if prefs.sources_root.trim().is_empty() {
-            prefs.sources_root = "D:\\Dev\\repos".to_string();
+            prefs.sources_root = std::env::var_os("USERPROFILE")
+                .or_else(|| std::env::var_os("HOME"))
+                .map_or_else(|| ".".to_string(), |h| h.to_string_lossy().into_owned());
         }
         LifeboatApp {
             ui,
