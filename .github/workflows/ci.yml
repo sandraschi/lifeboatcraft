@@ -19,3 +19,29 @@ jobs:
       - name: no-app-deps
         shell: pwsh
         run: ./scripts/check-no-app-deps.ps1
+
+  # Live partition backup (VSS) is Windows-only by design: lifeboat-win and lifeboat-mcp
+  # (which depends on it) are checked only by the Windows job above. Every other crate,
+  # including the app and egui_treemap, must stay portable.
+  portable:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Linux system deps (egui)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libwayland-dev libssl-dev libgtk-3-dev
+      - name: clippy (portable crates)
+        run: cargo clippy --workspace --exclude lifeboat-win --exclude lifeboat-mcp --all-targets --all-features -- -D warnings
+      - name: test (portable crates)
+        run: cargo test --workspace --exclude lifeboat-win --exclude lifeboat-mcp
