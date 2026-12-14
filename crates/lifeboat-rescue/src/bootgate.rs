@@ -205,6 +205,10 @@ mod tests {
         PathBuf::from(r"C:\Temp\lb-gate-test")
     }
 
+    // The boot gate drives Hyper-V, so its planner only accepts absolute Windows
+    // paths. `C:\Temp\...` is not absolute on Linux or macOS, where the planner
+    // correctly rejects it; these two happy-path tests therefore run on Windows.
+    #[cfg(windows)]
     #[test]
     fn plan_builds_sanitized_vm_and_script() {
         let plan = plan_boot_gate(&workdir(), "run-01", 2048, "Default Switch", 120).unwrap();
@@ -244,6 +248,7 @@ mod tests {
         assert!(plan_boot_gate(&workdir(), "ok", 2048, "Default Switch", 99999).is_err());
     }
 
+    #[cfg(windows)]
     #[test]
     fn script_never_reports_boot_success_by_itself() {
         // The script observes and reports; it must not declare success, because
