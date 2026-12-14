@@ -1413,7 +1413,7 @@ dependencies = [
 
 [[package]]
 name = "egui_treemap"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "egui",
 ]
@@ -2787,7 +2787,7 @@ dependencies = [
 
 [[package]]
 name = "lifeboat-app"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "eframe",
  "egui",
@@ -2803,7 +2803,7 @@ dependencies = [
 
 [[package]]
 name = "lifeboat-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "serde",
@@ -2813,7 +2813,7 @@ dependencies = [
 
 [[package]]
 name = "lifeboat-image"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aes-gcm",
  "argon2",
@@ -2829,7 +2829,7 @@ dependencies = [
 
 [[package]]
 name = "lifeboat-mcp"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "clap",
@@ -2845,7 +2845,7 @@ dependencies = [
 
 [[package]]
 name = "lifeboat-repo"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "globset",
  "ignore",
@@ -2857,7 +2857,7 @@ dependencies = [
 
 [[package]]
 name = "lifeboat-rescue"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -2865,7 +2865,7 @@ dependencies = [
 
 [[package]]
 name = "lifeboat-store"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "rusqlite",
  "serde",
@@ -2874,7 +2874,7 @@ dependencies = [
 
 [[package]]
 name = "lifeboat-vhdx"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "lifeboat-image",
  "serde",
@@ -2884,7 +2884,7 @@ dependencies = [
 
 [[package]]
 name = "lifeboat-win"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "lifeboat-image",
  "serde",
