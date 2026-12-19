@@ -2177,6 +2177,30 @@ fn call_tool(name: &str, args: &Value) -> Value {
     }
 }
 
+/// Newest MCP revision this server speaks.
+const PROTOCOL_VERSION: &str = "2026-07-28";
+/// Revisions this server can answer in. On `initialize` the client's requested version is
+/// echoed when listed, else [`PROTOCOL_VERSION`] (MCP version negotiation, as in devcraft).
+/// Claude Code rejected a fixed 2026-07-28 reply ("protocol version is not supported"), BUG-098.
+const SUPPORTED_PROTOCOL_VERSIONS: &[&str] = &[
+    PROTOCOL_VERSION,
+    "2025-11-25",
+    "2025-06-18",
+    "2025-03-26",
+    "2024-11-05",
+];
+
+fn negotiate_protocol(params: Option<&serde_json::Value>) -> &'static str {
+    let asked = params
+        .and_then(|p| p.get("protocolVersion"))
+        .and_then(serde_json::Value::as_str);
+    SUPPORTED_PROTOCOL_VERSIONS
+        .iter()
+        .copied()
+        .find(|v| Some(*v) == asked)
+        .unwrap_or(PROTOCOL_VERSION)
+}
+
 fn run_mcp_stdio() {
     let stdin = std::io::stdin();
     let mut out = std::io::stdout();
@@ -2205,7 +2229,7 @@ fn run_mcp_stdio() {
         let resp = match method {
             "initialize" => json!({
                 "jsonrpc": "2.0", "id": id,
-                "result": {"protocolVersion": "2026-07-28", "capabilities": {"tools": {}}, "serverInfo": {"name": "lifeboat-mcp", "version": env!("CARGO_PKG_VERSION")}}
+                "result": {"protocolVersion": negotiate_protocol(req.get("params")), "capabilities": {"tools": {}}, "serverInfo": {"name": "lifeboat-mcp", "version": env!("CARGO_PKG_VERSION")}}
             }),
             "tools/list" => json!({"jsonrpc": "2.0", "id": id, "result": tools_list()}),
             "tools/call" => {
@@ -3149,5 +3173,19 @@ mod tests {
             "no script on a bad descriptor"
         );
         let _ = std::fs::remove_dir_all("C:\\Temp\\lb-gate-nope");
+    }
+}
+
+#[cfg(test)]
+mod bug098_negotiate_tests {
+    use super::*;
+
+    #[test]
+    fn initialize_echoes_a_supported_client_version() {
+        let p = |v: &str| serde_json::json!({ "protocolVersion": v });
+        assert_eq!(negotiate_protocol(Some(&p("2024-11-05"))), "2024-11-05");
+        assert_eq!(negotiate_protocol(Some(&p("2025-06-18"))), "2025-06-18");
+        assert_eq!(negotiate_protocol(Some(&p("1999-01-01"))), PROTOCOL_VERSION);
+        assert_eq!(negotiate_protocol(None), PROTOCOL_VERSION);
     }
 }
