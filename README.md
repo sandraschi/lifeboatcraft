@@ -16,7 +16,7 @@ images with incremental/differential chains, encryption, clone, universal restor
 WinRE rescue media, plus dedup file repos (rustic), VHDX export, and Hyper-V restore-and-boot proofs.
 
 - **Status:** v0.2.0-alpha (pre-release). Tiers 0-4 engine complete, Tier 5 in progress. See `docs/STATUS.md` for the honest feature-by-feature verdict.
-- **Install:** no installer yet — download `lifeboat-mcp.exe` / `lifeboat-app.exe` from [Releases](https://github.com/sandraschi/lifeboatcraft/releases), or build from source (`cargo build --release`).
+- **Install:** no installer yet - download `lifeboat-mcp.exe` / `lifeboat-app.exe` from [Releases](https://github.com/sandraschi/lifeboatcraft/releases), or build from source (`cargo build --release`).
 - **Family:** ArtCraft-standard pure-Rust craft app.
 
 ## Feature matrix

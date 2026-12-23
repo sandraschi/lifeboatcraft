@@ -1,4 +1,4 @@
-# LifeboatCraft MCP contract (v1) — for backup planners (MagpieCraft 3-2-1)
+# LifeboatCraft MCP contract (v1) - for backup planners (MagpieCraft 3-2-1)
 
 This document is the stable integration surface for any agent or planner
 (MagpieCraft's 3-2-1 planner first among them) that drives LifeboatCraft
@@ -31,7 +31,7 @@ keep the version; breaking changes bump it with migration notes.
 - Options travel in the `opts` object (`{"root": "...", "bucket": "...",
   "endpoint": "...", "region": "..."}`); secrets for S3-style backends come
   from env vars (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, or the
-  provider's equivalents) or explicit opts — never committed anywhere.
+  provider's equivalents) or explicit opts - never committed anywhere.
 - Live and covered: local paths (all backends), `opendal:fs` (fs, memory in
   tests). S3/WebDAV reach real servers only with credentials + network;
   untested live, fail honestly and fast when unreachable.
@@ -69,10 +69,10 @@ changes), `rescue_boot_gate_plan`.
 ## Worked example: 3-2-1 for one directory
 
 1. `repo_init {repo: "D:/backups/site", password_env: "LB_PW"}` (+confirm).
-2. `backup_files {bundle, path, repo: "D:/backups/site", ...}` — copy 1 (local).
-3. Same call with `repo: "//NAS/backups/site"` — copy 2 (NAS; a UNC path is a
+2. `backup_files {bundle, path, repo: "D:/backups/site", ...}` - copy 1 (local).
+3. Same call with `repo: "//NAS/backups/site"` - copy 2 (NAS; a UNC path is a
    local backend, no new code path).
-4. Same call with `repo: "opendal:s3", opts: {bucket, endpoint, region}` —
+4. Same call with `repo: "opendal:s3", opts: {bucket, endpoint, region}` -
    copy 3 (offsite). S3 creds from env.
 5. `repo_check` each copy. `schedule_add` for the nightly run.
 
@@ -82,4 +82,4 @@ changes), `rescue_boot_gate_plan`.
 - Any rename, removal, or semantic change: contract v2 + migration notes +
   the old shape keeps working for one release line.
 - This file is the contract. If code and this file disagree, the file wins
-  and the code is the bug — file it as one.
+  and the code is the bug - file it as one.

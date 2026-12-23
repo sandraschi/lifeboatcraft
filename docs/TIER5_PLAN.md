@@ -40,7 +40,7 @@ Work (chunk 21): a `RemoteStore` that maps chunk put/get onto an OpenDAL
 payloads stay zstd/BLAKE3/AES-GCM; the transport sees only sealed bytes,
 so provider trust is minimal by construction.
 
-## Finding 3: MagpieCraft has no contract yet — the MCP surface is the contract
+## Finding 3: MagpieCraft has no contract yet - the MCP surface is the contract
 
 `magpiecraft` contains no lifeboat integration code (one pillar comment, no
 calls). Do not build a bespoke bridge: the stable contract is LifeboatCraft's
