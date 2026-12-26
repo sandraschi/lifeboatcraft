@@ -1,5 +1,11 @@
 # LifeboatCraft
 
+**Image your Windows disk while you work, and get it back.** Live system images, incremental and encrypted, with restore, clone and rescue tools, all scriptable from the command line. Alpha: do not make it your only backup.
+
+**[Download](https://github.com/sandraschi/lifeboatcraft/releases)** `lifeboat-mcp.exe`, the command line tool and MCP server. No installer yet.
+
+**Known problem in v0.2.0-alpha:** the desktop window (`lifeboat-app.exe`) shows empty boxes instead of text. Use the command line tool until the next release.
+
 [![CI](https://github.com/sandraschi/lifeboatcraft/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/sandraschi/lifeboatcraft/actions)
 [![Release](https://img.shields.io/github/v/release/sandraschi/lifeboatcraft?include_prereleases)](https://github.com/sandraschi/lifeboatcraft/releases)
 [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE-MIT)
